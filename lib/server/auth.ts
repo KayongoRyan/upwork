@@ -459,6 +459,26 @@ export async function getSessionUser(portal: PortalKey): Promise<SessionUser | n
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE[portal])?.value;
   if (!token) return null;
+
+  // Prefer the backend session authority. This keeps Next server components
+  // working even when this process cannot reach MongoDB (e.g. transient runtime
+  // miss), while the backend remains the source of truth for sessions.
+  try {
+    const base = (process.env.CPMIS_API_URL?.trim() || "http://127.0.0.1:4000").replace(/\/+$/, "");
+    const res = await fetch(`${base}/api/v1/cpmis/auth/session/${encodeURIComponent(portal)}`, {
+      method: "GET",
+      headers: { cookie: `${SESSION_COOKIE[portal]}=${encodeURIComponent(token)}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
+    });
+    const data = (await res.json().catch(() => null)) as { ok?: boolean; user?: SessionUser } | null;
+    if (res.ok && data?.ok && data.user) return data.user;
+    if (res.status === 401 || res.status === 403) return null;
+    // For unexpected backend errors, fall through to local lookup.
+  } catch {
+    // Fall through to local lookup.
+  }
+
   return getSessionUserByToken(portal, token);
 }
 
