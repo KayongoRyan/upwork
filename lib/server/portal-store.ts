@@ -925,22 +925,43 @@ export async function readWorkspaceRevision(): Promise<number> {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
-async function bumpWorkspaceRevision(runtime: MongoRuntime, session?: ClientSession): Promise<number> {
+export class WorkspaceRevisionConflictError extends Error {
+  constructor(readonly expectedRevision: number, readonly actualRevision: number | null) {
+    super("The shared workspace changed before this write could be committed. Reload and try again.");
+    this.name = "WorkspaceRevisionConflictError";
+  }
+}
+
+async function ensureWorkspaceRevisionDoc(runtime: MongoRuntime, session?: ClientSession): Promise<void> {
+  await runtime.dbs.administrator.collection<WorkspaceRevisionDoc>("meta").updateOne(
+    { _id: WORKSPACE_REVISION_DOC },
+    { $setOnInsert: { _id: WORKSPACE_REVISION_DOC, revision: 0, updatedAt: new Date().toISOString() } },
+    { upsert: true, ...(session ? { session } : {}) },
+  );
+}
+
+async function bumpWorkspaceRevision(runtime: MongoRuntime, expectedRevision: number, session?: ClientSession): Promise<number> {
   const updatedAt = new Date().toISOString();
+  if (expectedRevision <= 0) {
+    // Ensure the doc exists so the CAS filter below is deterministic.
+    await ensureWorkspaceRevisionDoc(runtime, session);
+  }
   const res = await runtime.dbs.administrator
     .collection<WorkspaceRevisionDoc>("meta")
     .findOneAndUpdate(
-      { _id: WORKSPACE_REVISION_DOC },
+      { _id: WORKSPACE_REVISION_DOC, revision: expectedRevision },
       {
         $inc: { revision: 1 },
         $set: { updatedAt },
-        $setOnInsert: { _id: WORKSPACE_REVISION_DOC },
       },
-      { upsert: true, returnDocument: "after", ...(session ? { session } : {}) },
+      { returnDocument: "after", ...(session ? { session } : {}) },
     );
-  const revision = typeof res?.revision === "number" ? res.revision : 0;
-  store.__cpmisWorkspaceRevision = revision;
-  return revision;
+  if (!res || typeof res.revision !== "number") {
+    const current = await readWorkspaceRevision();
+    throw new WorkspaceRevisionConflictError(expectedRevision, current);
+  }
+  store.__cpmisWorkspaceRevision = res.revision;
+  return res.revision;
 }
 
 async function runMigrations(runtime: MongoRuntime): Promise<void> {
@@ -1093,9 +1114,10 @@ async function persistStateAtomically(
   runtime: MongoRuntime,
   previous: AdminState | null,
   next: AdminState,
-  options?: { seedMarker?: boolean },
+  options?: { seedMarker?: boolean; expectedRevision?: number },
 ): Promise<void> {
   const seedMarker = options?.seedMarker ?? false;
+  const expectedRevision = options?.expectedRevision ?? await readWorkspaceRevision();
   const session = runtime.client.startSession();
   try {
     let unsupported = false;
@@ -1103,7 +1125,8 @@ async function persistStateAtomically(
       await session.withTransaction(async () => {
         await persistState(runtime, previous, next, session);
         if (seedMarker) await markSeeded(runtime.dbs.administrator, session);
-        await bumpWorkspaceRevision(runtime, session);
+        // Compare-and-set: only commit if the shared workspace revision is still the expected one.
+        await bumpWorkspaceRevision(runtime, expectedRevision, session);
       });
     } catch (error) {
       if (!isTransactionUnsupported(error)) throw error;
@@ -1111,11 +1134,10 @@ async function persistStateAtomically(
     }
     if (unsupported) {
       // Standalone MongoDB does not support multi-document transactions.
-      // Fall back to ordered bulk writes, which are atomic per operation and
-      // avoid the delete-all/insert-all window of the previous implementation.
+      // CAS the revision before writes so stale writers are rejected before mutating state.
+      await bumpWorkspaceRevision(runtime, expectedRevision);
       await persistState(runtime, previous, next);
       if (seedMarker) await markSeeded(runtime.dbs.administrator);
-      await bumpWorkspaceRevision(runtime);
     }
   } finally {
     await session.endSession().catch(() => undefined);
@@ -1261,61 +1283,88 @@ export function scopeStateForSession(state: AdminState, session: SessionUser): A
 }
 
 async function applyNow(action: AdminAction): Promise<AdminState> {
-  let state: AdminState;
-  try {
-    state = await ensureState();
-  } catch (error) {
-    console.error("[portal-store] Could not load the workspace before the action.", error);
-    if (isMongoConnectivityError(error)) await resetMongoRuntime(error);
-    throw new PersistenceError(error);
-  }
-  const next = action.type === "reset" ? createSeedState() : adminReducer(state, action);
-  if (next === state && !BENIGN_NOOP_ACTIONS.has(action.type)) {
-    throw new LifecycleActionError(action.type);
-  }
-  assertStateIntegrity(next);
-  if (action.type !== "reset") assertStatusTransitions(state, next);
-
-  // In production a missing database is a failed write, not a preview fallback.
-  const runtime = requirePersistenceInProduction(await getMongoRuntime());
-  if (runtime) {
-    const seedMarker = action.type === "reset";
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let state: AdminState;
     try {
-      await persistStateAtomically(runtime, state, next, { seedMarker });
+      state = await ensureState();
     } catch (error) {
-      console.error("[portal-store] Could not persist the action.", error);
-      if (isMongoConnectivityError(error)) {
-        await resetMongoRuntime(error);
-        const recovered = requirePersistenceInProduction(await getMongoRuntime());
-        if (recovered) {
-          try {
-            await persistStateAtomically(recovered, state, next, { seedMarker });
-            store.__cpmisPortalState = next;
-            return next;
-          } catch (retryError) {
-            console.error("[portal-store] Retry after reconnect failed.", retryError);
-            if (isMongoConnectivityError(retryError)) await resetMongoRuntime(retryError);
-            store.__cpmisPortalReady = false;
-            store.__cpmisPortalState = undefined;
-            store.__cpmisPortalMemory = false;
-            throw new PersistenceError(retryError);
-          }
-        }
-      }
-      // Drop the cached state so the next read reflects what the database
-      // actually holds instead of a change that was never committed.
-      store.__cpmisPortalReady = false;
-      store.__cpmisPortalState = undefined;
-      store.__cpmisPortalMemory = false;
+      console.error("[portal-store] Could not load the workspace before the action.", error);
+      if (isMongoConnectivityError(error)) await resetMongoRuntime(error);
       throw new PersistenceError(error);
     }
+    const next = action.type === "reset" ? createSeedState() : adminReducer(state, action);
+    if (next === state && !BENIGN_NOOP_ACTIONS.has(action.type)) {
+      throw new LifecycleActionError(action.type);
+    }
+    assertStateIntegrity(next);
+    if (action.type !== "reset") assertStatusTransitions(state, next);
+
+    // In production a missing database is a failed write, not a preview fallback.
+    const runtime = requirePersistenceInProduction(await getMongoRuntime());
+    if (runtime) {
+      const seedMarker = action.type === "reset";
+      const expectedRevision = await readWorkspaceRevision();
+      try {
+        await persistStateAtomically(runtime, state, next, { seedMarker, expectedRevision });
+      } catch (error) {
+        if (error instanceof WorkspaceRevisionConflictError) {
+          // Stale writer: drop cached state, reload, recompute once.
+          store.__cpmisPortalReady = false;
+          store.__cpmisPortalState = undefined;
+          store.__cpmisPortalMemory = false;
+          if (attempt === 0) continue;
+          throw error;
+        }
+        console.error("[portal-store] Could not persist the action.", error);
+        if (isMongoConnectivityError(error)) {
+          await resetMongoRuntime(error);
+          const recovered = requirePersistenceInProduction(await getMongoRuntime());
+          if (recovered) {
+            try {
+              const retryExpected = await readWorkspaceRevision();
+              await persistStateAtomically(recovered, state, next, { seedMarker, expectedRevision: retryExpected });
+              store.__cpmisPortalState = next;
+              return next;
+            } catch (retryError) {
+              if (retryError instanceof WorkspaceRevisionConflictError) {
+                store.__cpmisPortalReady = false;
+                store.__cpmisPortalState = undefined;
+                store.__cpmisPortalMemory = false;
+                if (attempt === 0) continue;
+                throw retryError;
+              }
+              console.error("[portal-store] Retry after reconnect failed.", retryError);
+              if (isMongoConnectivityError(retryError)) await resetMongoRuntime(retryError);
+              store.__cpmisPortalReady = false;
+              store.__cpmisPortalState = undefined;
+              store.__cpmisPortalMemory = false;
+              throw new PersistenceError(retryError);
+            }
+          }
+        }
+        // Drop the cached state so the next read reflects what the database
+        // actually holds instead of a change that was never committed.
+        store.__cpmisPortalReady = false;
+        store.__cpmisPortalState = undefined;
+        store.__cpmisPortalMemory = false;
+        throw new PersistenceError(error);
+      }
+    } else {
+      // Memory-only dev fallback: simple in-process CAS.
+      const expectedRevision = readWorkspaceRevisionMemory();
+      if (expectedRevision !== readWorkspaceRevisionMemory()) {
+        throw new WorkspaceRevisionConflictError(expectedRevision, readWorkspaceRevisionMemory());
+      }
+      bumpWorkspaceRevisionMemory();
+    }
+
+    // Only publish the new state after it has been persisted (or the preview is
+    // intentionally running without MongoDB in development).
+    store.__cpmisPortalState = next;
+    return next;
   }
 
-  // Only publish the new state after it has been persisted (or the preview is
-  // intentionally running without MongoDB in development).
-  if (!runtime) bumpWorkspaceRevisionMemory();
-  store.__cpmisPortalState = next;
-  return next;
+  throw new WorkspaceRevisionConflictError(-1, null);
 }
 
 export function applyAction(action: AdminAction): Promise<AdminState> {
