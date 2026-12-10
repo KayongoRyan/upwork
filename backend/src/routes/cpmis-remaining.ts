@@ -30,7 +30,7 @@ import {
   setUserPasswordHash,
   removeUserCredential,
 } from "@/lib/server/auth";
-import { createSignupOtp, finalizeSignupOtp, normalizeSignupEmail, normalizeSignupPhone, releaseSignupOtpReservation, reserveSignupOtp } from "@/lib/server/otp";
+import { createSignupOtp, finalizeSignupOtp, getSignupOtpChallenge, normalizeSignupEmail, normalizeSignupPhone, releaseSignupOtpReservation, reserveSignupOtp } from "@/lib/server/otp";
 import { createPasswordResetOtp, verifyPasswordResetOtp } from "@/lib/server/password-reset";
 import { sendPasswordResetConfirmationEmail } from "@/lib/server/mailer";
 import { verifyCsrfToken, applySessionCookieToExpress } from "../lib/auth-bridge";
@@ -1239,7 +1239,19 @@ cpmisRemainingRouter.post("/auth/signup/verify-otp", async (req: Request, res: R
     // 1) Validate OTP and atomically reserve the challenge for account creation.
     //    Reservation prevents concurrent reuse; it is released if creation fails.
     const reserved = await reserveSignupOtp(challengeId, otp, portal as PortalKey);
-    if (!reserved.ok) return apiError(res, reserved.status, reserved.error, { requestId: req.requestId });
+    if (!reserved.ok) {
+      // Idempotent recovery: if a previous attempt already created the account
+      // (e.g. session creation failed after OTP finalization), guide the user to sign in.
+      const existing = await getSignupOtpChallenge(challengeId, portal as PortalKey);
+      if (existing?.consumedAt) {
+        const state = await readState();
+        const existingEmail = normalizeSignupEmail(existing.email);
+        if (state.users.some((u) => u.email.toLowerCase() === existingEmail)) {
+          return apiError(res, 409, "Account already created. Sign in instead.", { requestId: req.requestId });
+        }
+      }
+      return apiError(res, reserved.status, reserved.error, { requestId: req.requestId });
+    }
     const reservationId = (reserved as { reservationId?: string }).reservationId as string;
 
     const releaseReservation = async () => {
@@ -1248,8 +1260,10 @@ cpmisRemainingRouter.post("/auth/signup/verify-otp", async (req: Request, res: R
 
     const state = await readState();
     const email = normalizeSignupEmail(reserved.challenge.email);
-    if (state.users.some((u) => u.email.toLowerCase() === email)) {
+    const already = state.users.find((u) => u.email.toLowerCase() === email);
+    if (already) {
       await releaseReservation();
+      // Idempotent/recoverable: account exists (possibly from an earlier partial completion).
       return apiError(res, 409, "An account with this email already exists. Sign in instead.", { requestId: req.requestId });
     }
 
