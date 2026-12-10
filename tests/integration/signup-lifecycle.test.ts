@@ -156,7 +156,8 @@ describe("signup lifecycle (all portals)", () => {
       const email = `signup.${cfg.portal}.${PORTALS.indexOf(cfg)}@example.com`;
       const found = finalState.users.find((u: any) => u.email?.toLowerCase() === email);
       expect(found, `${cfg.portal} user persisted`).toBeTruthy();
-      expect(found.role).toBe(cfg.portal);
+      expect(found?.role).toBe(cfg.portal);
     }
   }, 180000);
 });
+

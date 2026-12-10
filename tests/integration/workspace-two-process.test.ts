@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
-const worker = path.join(repoRoot, "tests", "integration", "workers", "portal-store-worker.ts");
+const worker = path.join(repoRoot, "tests", "integration", "workers", "portal-store-worker.mjs");
 const tsxCli = path.join(repoRoot, "node_modules", "tsx", "dist", "cli.mjs");
 
 function runWorker(cmd: string, payload: any, env: Record<string, string>) {
@@ -226,5 +226,6 @@ describe("two genuinely independent store instances (separate processes)", () =>
     expect(finalRead.revision).toBeGreaterThan(base.revision);
   }, 240000);
 });
+
 
 
