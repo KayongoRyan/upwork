@@ -1,9 +1,10 @@
 /**
- * Supabase email OTP delivery for portal signup.
+ * Supabase email OTP delivery (fallback provider).
  *
- * Supabase Auth generates and emails the verification code; this module only
- * talks to the Supabase Auth REST API (no SDK dependency). The code is verified
- * through Supabase, while the signup payload stays in our own challenge store.
+ * App-owned SMTP is preferred when configured; see `lib/server/otp-provider.ts`.
+ * With Supabase, Auth generates and emails the verification code; this module
+ * only talks to the Supabase Auth REST API (no SDK dependency). The code is
+ * verified through Supabase, while the challenge payload stays in our store.
  *
  * Configure via env vars:
  *   SUPABASE_URL                    - Project base URL, e.g. https://xxxx.supabase.co
@@ -134,8 +135,14 @@ function mapProviderStatus(status: number): number {
 }
 
 /** Ask Supabase to email a one-time code to `email`. */
-export async function sendEmailOtp(email: string): Promise<EmailOtpResult> {
-  const result = await postAuth("/auth/v1/otp", { email, create_user: true });
+export async function sendEmailOtp(
+  email: string,
+  options?: { createUser?: boolean },
+): Promise<EmailOtpResult> {
+  const result = await postAuth("/auth/v1/otp", {
+    email,
+    create_user: options?.createUser ?? true,
+  });
   if ("network" in result) {
     return { ok: false, status: 502, error: "Could not reach the email OTP provider. Try again." };
   }

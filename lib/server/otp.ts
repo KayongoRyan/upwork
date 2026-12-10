@@ -2,8 +2,8 @@
  * Email OTP challenges for portal self-signup.
  *
  * Challenges are short-lived, single-use, and bound to the portal + signup
- * payload. Supabase Auth generates and emails the code; only the temporary
- * demo fallback stores a local OTP hash. In-memory fallback keeps the flow
+ * payload. App-owned SMTP generates, emails, and verifies the code locally;
+ * Supabase Auth email remains a fallback. In-memory storage keeps the flow
  * working without MongoDB, matching the rest of the preview persistence.
  */
 
@@ -13,13 +13,16 @@ import {
   requireCollectionInProduction,
   type PortalKey,
 } from "@/lib/server/mongo";
+import { sendEmailOtp, verifyEmailOtp } from "@/lib/server/email-otp";
+import { sendSignupOtpEmail } from "@/lib/server/mailer";
 import {
-  emailOtpConfigured,
-  sendEmailOtp,
-  verifyEmailOtp,
-} from "@/lib/server/email-otp";
+  demoOtpFallbackEnabled,
+  generateOtp,
+  resolveOtpDeliveryProvider,
+} from "@/lib/server/otp-provider";
+import { portals } from "@/lib/portals";
 
-export type SignupOtpProvider = "supabase_email" | "demo";
+export type SignupOtpProvider = "supabase_email" | "smtp_email" | "demo";
 
 export interface SignupChallenge {
   _id: string;
@@ -30,8 +33,8 @@ export interface SignupChallenge {
   email: string;
   passwordHash: string;
   /**
-   * Only used by the temporary demo fallback. Supabase-generated codes are
-   * verified against Supabase and never stored here.
+   * Used for locally generated SMTP and demo codes. Supabase-generated codes
+   * are verified against Supabase and never stored here.
    */
   otpHash: string | null;
   /** Missing on legacy SMS challenges; treat those as local demo records. */
@@ -92,12 +95,6 @@ async function collection() {
   return col;
 }
 
-function generateOtp(): string {
-  // 6 digits, cryptographically random.
-  const n = crypto.randomInt(0, 1_000_000);
-  return String(n).padStart(6, "0");
-}
-
 export interface CreateOtpInput {
   portal: PortalKey;
   firstName: string;
@@ -122,17 +119,12 @@ export async function createSignupOtp(input: CreateOtpInput): Promise<CreateOtpR
   const email = normalizeEmail(input.email);
   const phone = normalizePhone(input.phone);
   const col = requireCollectionInProduction(await collection());
-  const demoFallback = process.env.OTP_DEMO_FALLBACK === "true";
-  const emailConfigured = emailOtpConfigured();
-
-  if (!emailConfigured && !demoFallback) {
-    return {
-      ok: false,
-      status: 503,
-      error:
-        "Email OTP is not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY (or SUPABASE_PUBLISHABLE_KEY).",
-    };
+  const resolved = resolveOtpDeliveryProvider();
+  if (resolved.error) {
+    return { ok: false, status: 503, error: resolved.error };
   }
+  const provider = resolved.provider;
+  const demoFallback = demoOtpFallbackEnabled();
 
   // Basic resend throttling per portal+email/phone.
   const recentCutoff = new Date(now.getTime() - RESEND_MIN_MS).toISOString();
@@ -157,8 +149,9 @@ export async function createSignupOtp(input: CreateOtpInput): Promise<CreateOtpR
   }
 
   const challengeId = crypto.randomUUID();
-  const useDemo = !emailConfigured;
-  const demoOtp = useDemo ? generateOtp() : null;
+  const useDemo = provider === "demo";
+  const localOtp = useDemo || provider === "smtp" ? generateOtp() : null;
+  const portalLabel = portals.find((portal) => portal.id === input.portal)?.label ?? "CPMIS";
   const record: SignupChallenge = {
     _id: challengeId,
     portal: input.portal,
@@ -167,8 +160,8 @@ export async function createSignupOtp(input: CreateOtpInput): Promise<CreateOtpR
     phone,
     email,
     passwordHash: input.passwordHash,
-    otpHash: demoOtp ? hashOtp(challengeId, demoOtp) : null,
-    provider: useDemo ? "demo" : "supabase_email",
+    otpHash: localOtp ? hashOtp(challengeId, localOtp) : null,
+    provider: useDemo ? "demo" : provider === "smtp" ? "smtp_email" : "supabase_email",
     createdAt: now.toISOString(),
     expiresAt: new Date(now.getTime() + OTP_TTL_MS).toISOString(),
     attempts: 0,
@@ -185,17 +178,26 @@ export async function createSignupOtp(input: CreateOtpInput): Promise<CreateOtpR
   }
 
   if (!useDemo) {
-    const sent = await sendEmailOtp(email);
+    const sent =
+      provider === "smtp"
+        ? await sendSignupOtpEmail({
+            to: email,
+            code: localOtp as string,
+            portalLabel,
+          })
+        : await sendEmailOtp(email);
     if (!sent.ok) {
+      const status =
+        "status" in sent && typeof sent.status === "number" ? sent.status : 502;
       if (!demoFallback) {
         // Do not leave a challenge the user cannot verify.
         if (col) await col.deleteOne({ _id: challengeId }).catch(() => undefined);
         else memory().challenges.delete(challengeId);
-        return { ok: false, status: sent.status, error: sent.error };
+        return { ok: false, status, error: sent.error };
       }
 
-      // Delivery failed but the temporary demo fallback is enabled: convert the
-      // challenge to a locally verified code so signup can continue.
+      // Delivery failed but the development demo fallback is enabled: convert
+      // the challenge to a locally verified code so signup can continue.
       const fallbackOtp = generateOtp();
       const updated: SignupChallenge = {
         ...record,
@@ -231,7 +233,7 @@ export async function createSignupOtp(input: CreateOtpInput): Promise<CreateOtpR
     challengeId,
     expiresAt: record.expiresAt,
     delivery: useDemo ? "demo" : "email",
-    ...(demoOtp ? { demoOtp } : {}),
+    ...(useDemo && localOtp ? { demoOtp: localOtp } : {}),
   };
 }
 

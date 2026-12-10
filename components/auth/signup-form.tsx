@@ -82,7 +82,7 @@ export function SignupForm({ portal }: { portal: CpmisPortalId }) {
       setMessage(
         data.delivery === "demo"
           ? "Demo mode: use the code shown below."
-          : `Verification code sent to ${email}.`,
+          : `Verification code sent to ${email}. Check your inbox and spam/junk folder.`,
       );
     } catch {
       setError("Could not reach the server. Please try again.");
@@ -209,6 +209,11 @@ export function SignupForm({ portal }: { portal: CpmisPortalId }) {
         Already have an account?{" "}
         <Link href={`${PORTAL_BASE[portal]}/login`} className="font-medium text-[#d97757] hover:underline">
           Sign in
+        </Link>
+      </p>
+      <p className="mt-2 text-center text-sm text-black/55">
+        <Link href={`${PORTAL_BASE[portal]}/login?reset=1`} className="font-medium text-[#d97757] hover:underline">
+          Forgot password?
         </Link>
       </p>
     </div>
