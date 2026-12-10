@@ -17,6 +17,7 @@ import { readState } from "@/lib/server/memory";
 import { apiError } from "../lib/api-response";
 import {
   LifecycleActionError,
+  WorkspaceRevisionConflictError,
   applyPortalAction,
   type PortalKey,
 } from "@/lib/server/portal-store";
@@ -56,6 +57,9 @@ async function persistOrRedirect<T>(work: () => Promise<T>, onFailure: (message?
     return await work();
   } catch (error) {
     if (error instanceof LifecycleActionError) {
+      return onFailure(error.message);
+    }
+    if (error instanceof WorkspaceRevisionConflictError) {
       return onFailure(error.message);
     }
     if (error instanceof PersistenceError) {

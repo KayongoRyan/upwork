@@ -24,6 +24,7 @@ import { PersistenceError } from "@/lib/server/mongo";
 import {
   LifecycleActionError,
   PortalActionError,
+  WorkspaceRevisionConflictError,
   applyPortalAction,
   isPortalKey,
   readState,
@@ -109,6 +110,9 @@ cpmisRouter.post("/portal/:portal/actions", async (req: Request, res: Response) 
     }
     if (error instanceof LifecycleActionError) {
       return apiError(res, 409, "lifecycle-rejected", { message: error.message, requestId: req.requestId, extra: { action: error.action } });
+    }
+    if (error instanceof WorkspaceRevisionConflictError) {
+      return apiError(res, 409, "workspace-conflict", { message: error.message, requestId: req.requestId });
     }
     if (error instanceof PersistenceError) {
       return apiError(res, 503, "persistence-failed", { requestId: req.requestId });
