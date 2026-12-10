@@ -259,11 +259,14 @@ async function syncRecords(
 ): Promise<void> {
   if (JSON.stringify(before) === JSON.stringify(after)) return;
   const collection = db.collection<StoredDocument>(name);
-  const afterIds = new Set(after.map((item) => item.id));
+  const beforeById = new Map(before.map((item, index) => [item.id, { item, index }]));
   const ops: AnyBulkWriteOperation<StoredDocument>[] = [];
 
   for (let index = 0; index < after.length; index += 1) {
     const item = after[index] as Identified & Record<string, unknown>;
+    const prev = beforeById.get(item.id);
+    // Skip unchanged records (same content and same position) to avoid unnecessary writes.
+    if (prev && prev.index === index && JSON.stringify(prev.item) === JSON.stringify(item)) continue;
     ops.push({
       replaceOne: {
         filter: { _id: item.id },
@@ -273,6 +276,7 @@ async function syncRecords(
     });
   }
 
+  const afterIds = new Set(after.map((item) => item.id));
   for (const item of before) {
     if (!afterIds.has(item.id)) {
       ops.push({ deleteOne: { filter: { _id: item.id } } });
@@ -1289,8 +1293,13 @@ async function applyNow(action: AdminAction): Promise<AdminState> {
       throw new PersistenceError(error);
     }
     const next = action.type === "reset" ? createSeedState() : adminReducer(state, action);
-    if (next === state && !BENIGN_NOOP_ACTIONS.has(action.type)) {
-      throw new LifecycleActionError(action.type);
+    if (next === state) {
+      if (!BENIGN_NOOP_ACTIONS.has(action.type)) {
+        throw new LifecycleActionError(action.type);
+      }
+      // Benign no-op with no actual state change: skip unnecessary DB sync/revision bump.
+      store.__cpmisPortalState = next;
+      return next;
     }
     assertStateIntegrity(next);
     if (action.type !== "reset") assertStatusTransitions(state, next);
