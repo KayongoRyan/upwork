@@ -7,7 +7,7 @@ alongside the work that portal does. The ports share one Node process; the data 
 not live in that process. On first boot each database is seeded from the sample
 workspace, and later changes persist.
 
-The preview clock is 6 Nov 2026. Money is RWF. Each portal requires email + password sign-in. Sessions are per portal (signing into one portal does not sign into another). Each portal also has a sign-up flow: users scan the portal QR code from the admin dashboard, submit their name, phone, email, and password, verify their email with a Supabase-delivered OTP, and are signed into that portal.
+The preview clock is 6 Nov 2026. Money is RWF. Each portal requires email + password sign-in. Sessions are per portal (signing into one portal does not sign into another). Each portal also has a sign-up flow: users scan the portal QR code from the admin dashboard, submit their name, phone, email, and password, verify their email with an OTP, and are signed into that portal after verification. Sign-in is email+password; OTP is used for signup verification and password reset. Portal menus include sign-out and delete-account actions.
 
 ### Demo credentials
 
@@ -25,6 +25,8 @@ All seeded users in `lib/mock-data/seed.ts` can sign in with their role password
 ### Self-signup (QR + OTP)
 
 The Administrator portal includes a **QR Code** page in the navigation bar with a QR for each portal (Administrator, Project Manager, Site Engineer, Quantity Surveyor). Scanning a QR opens that portal's sign-up page where the user enters first/last name, phone number, email, and password. A 6-digit OTP is emailed to the user; after verification the account is created as active for that portal role and the user is signed in.
+
+Signup/login forms include a no-JS form-post fallback (for resilience when client hydration fails). The OTP screen shows an expiry countdown; **Resend code** is available after the countdown expires and issues a new OTP. Password reset uses the same OTP email flow and sends a confirmation email after the password changes.
 
 Configure email delivery in `.env`. App-owned SMTP is preferred when configured; Supabase Auth email remains a supported fallback:
 
@@ -85,6 +87,10 @@ MongoDB and restart the app to persist again.
 | Quantity surveyor | `vertexa_qs` | bill of quantities |
 
 Notifications are split by recipient and stored in the recipient portal's database.
+
+### Workspace consistency
+
+Workspace writes use a shared MongoDB revision (`admin.meta` doc `workspace_revision`) with atomic compare-and-set (CAS) to prevent stale writers from committing. Conflicting writes are rejected/retried once against freshly loaded state. Cross-database workspace writes run in MongoDB transactions; in production, transactions are required (use a replica-set/transaction-capable MongoDB deployment). In development, a standalone MongoDB may fall back to non-transactional writes when transactions are unsupported. Record sync writes only changed/new/moved records (unchanged records are skipped).
 
 Override the names with `MONGODB_DB_ADMIN`, `MONGODB_DB_PM`, `MONGODB_DB_SE`, and
 `MONGODB_DB_QS` (see `.env.example`). Each portal reads and writes through
