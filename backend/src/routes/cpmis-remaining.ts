@@ -30,7 +30,7 @@ import {
   setUserPasswordHash,
   removeUserCredential,
 } from "@/lib/server/auth";
-import { createSignupOtp, normalizeSignupEmail, normalizeSignupPhone, verifySignupOtp } from "@/lib/server/otp";
+import { createSignupOtp, finalizeSignupOtp, normalizeSignupEmail, normalizeSignupPhone, releaseSignupOtpReservation, reserveSignupOtp } from "@/lib/server/otp";
 import { createPasswordResetOtp, verifyPasswordResetOtp } from "@/lib/server/password-reset";
 import { sendPasswordResetConfirmationEmail } from "@/lib/server/mailer";
 import { verifyCsrfToken, applySessionCookieToExpress } from "../lib/auth-bridge";
@@ -1236,12 +1236,20 @@ cpmisRemainingRouter.post("/auth/signup/verify-otp", async (req: Request, res: R
   if (!limit.ok) return apiError(res, 429, "rate-limited", { message: `Too many attempts. Try again in ${limit.retryAfterSeconds}s.`, requestId: req.requestId });
 
   try {
-    const verified = await verifySignupOtp(challengeId, otp, portal as PortalKey);
-    if (!verified.ok) return apiError(res, verified.status, verified.error, { requestId: req.requestId });
+    // 1) Validate OTP and atomically reserve the challenge for account creation.
+    //    Reservation prevents concurrent reuse; it is released if creation fails.
+    const reserved = await reserveSignupOtp(challengeId, otp, portal as PortalKey);
+    if (!reserved.ok) return apiError(res, reserved.status, reserved.error, { requestId: req.requestId });
+    const reservationId = (reserved as { reservationId?: string }).reservationId as string;
+
+    const releaseReservation = async () => {
+      try { await releaseSignupOtpReservation(challengeId, portal as PortalKey, reservationId); } catch (err) { console.error("[cpmis] signup reservation release failed", err); }
+    };
 
     const state = await readState();
-    const email = normalizeSignupEmail(verified.challenge.email);
+    const email = normalizeSignupEmail(reserved.challenge.email);
     if (state.users.some((u) => u.email.toLowerCase() === email)) {
+      await releaseReservation();
       return apiError(res, 409, "An account with this email already exists. Sign in instead.", { requestId: req.requestId });
     }
 
@@ -1249,25 +1257,45 @@ cpmisRemainingRouter.post("/auth/signup/verify-otp", async (req: Request, res: R
     const role = PORTAL_ROLE[portal as PortalKey];
     const user: UserAccount = {
       id,
-      firstName: verified.challenge.firstName,
-      lastName: verified.challenge.lastName,
+      firstName: reserved.challenge.firstName,
+      lastName: reserved.challenge.lastName,
       email,
-      phone: verified.challenge.phone,
+      phone: reserved.challenge.phone,
       role,
       projectId: null,
       status: "active",
     } as UserAccount;
 
-    await applyPortalAction("administrator", { type: "create-user", input: { firstName: user.firstName, lastName: user.lastName, email: user.email, phone: user.phone, role: user.role, projectId: "unassigned", status: "active" }, stamp: { id, at: new Date().toISOString(), notificationId: `ntf-${id}` } } as any);
+    // 2) Create account + credential before finalizing OTP. Release reservation on failure.
     try {
-      await setUserPasswordHash(id, user.email, verified.challenge.passwordHash);
+      await applyPortalAction("administrator", { type: "create-user", input: { firstName: user.firstName, lastName: user.lastName, email: user.email, phone: user.phone, role: user.role, projectId: "unassigned", status: "active" }, stamp: { id, at: new Date().toISOString(), notificationId: `ntf-${id}` } } as any);
+    } catch (error) {
+      await releaseReservation();
+      throw error;
+    }
+    try {
+      await setUserPasswordHash(id, user.email, reserved.challenge.passwordHash);
     } catch (error) {
       console.error("[cpmis] signup credential persistence failed; rolling back user", error);
       try { await removeUserCredential(id); } catch (cleanupError) { console.error("[cpmis] signup credential cleanup failed", cleanupError); }
       try { await applyPortalAction("administrator", { type: "delete-user", id, stamp: { id: nextId("act"), at: new Date().toISOString(), notificationId: `ntf-${nextId("ntf")}` } } as any); } catch (rollbackError) { console.error("[cpmis] signup user rollback failed", rollbackError); }
+      await releaseReservation();
       throw error instanceof PersistenceError ? error : new PersistenceError(error);
     }
 
+    // 3) Finalize OTP only after account persistence succeeds (idempotent completion guard).
+    const finalized = await finalizeSignupOtp(challengeId, portal as PortalKey, reservationId);
+    if (!finalized) {
+      const latest = await readState();
+      const exists = latest.users.some((u) => u.email.toLowerCase() === email);
+      if (!exists) {
+        try { await removeUserCredential(id); } catch {}
+        try { await applyPortalAction("administrator", { type: "delete-user", id, stamp: { id: nextId("act"), at: new Date().toISOString(), notificationId: `ntf-${nextId("ntf")}` } } as any); } catch {}
+      }
+      return apiError(res, 409, exists ? "This verification code has already been used." : "Verification could not be completed. Request a new code.", { requestId: req.requestId });
+    }
+
+    // 4) Create session. If this fails, the account exists and the user can sign in.
     const session = await createSessionForUser(portal as PortalKey, { ...user, id });
     applySessionCookieToExpress(res, portal as PortalKey, session.token);
     return res.json({ ok: true, redirectTo: portalHome(portal as PortalKey) });

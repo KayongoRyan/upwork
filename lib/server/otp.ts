@@ -43,6 +43,9 @@ export interface SignupChallenge {
   expiresAt: string;
   attempts: number;
   consumedAt: string | null;
+  /** Set when account creation is in progress; prevents concurrent reuse without permanently consuming on failure. */
+  reservedAt?: string | null;
+  reservationId?: string | null;
   lastSentAt: string;
 }
 
@@ -241,7 +244,7 @@ export type VerifyOtpResult =
   | { ok: true; challenge: SignupChallenge }
   | { ok: false; error: string; status: number };
 
-export async function verifySignupOtp(challengeId: string, otp: string, portal: PortalKey): Promise<VerifyOtpResult> {
+async function loadSignupChallenge(challengeId: string, portal: PortalKey) {
   const col = requireCollectionInProduction(await collection());
   let record: SignupChallenge | null = null;
   if (col) {
@@ -249,32 +252,38 @@ export async function verifySignupOtp(challengeId: string, otp: string, portal: 
   } else {
     record = memory().challenges.get(challengeId) ?? null;
   }
+  if (!record || record.portal !== portal) return { col, record: null as SignupChallenge | null };
+  return { col, record };
+}
 
-  if (!record || record.portal !== portal) {
+function challengeActive(record: SignupChallenge): { ok: true } | { ok: false; status: number; error: string } {
+  if (record.consumedAt) return { ok: false, status: 400, error: "This verification code has already been used." };
+  if (record.reservedAt) return { ok: false, status: 409, error: "This verification code is already being used. If sign-up did not complete, request a new code." };
+  if (new Date(record.expiresAt).getTime() <= Date.now()) return { ok: false, status: 400, error: "This verification code has expired. Request a new one." };
+  if (record.attempts >= OTP_MAX_ATTEMPTS) return { ok: false, status: 429, error: "Too many incorrect attempts. Request a new code." };
+  return { ok: true };
+}
+
+/**
+ * Validates an OTP without consuming it.
+ * Safe to call before account creation: if creation fails, the code remains usable.
+ */
+export async function checkSignupOtp(challengeId: string, otp: string, portal: PortalKey): Promise<VerifyOtpResult> {
+  const { col, record } = await loadSignupChallenge(challengeId, portal);
+  if (!record) {
     return { ok: false, status: 400, error: "Invalid or expired verification code." };
   }
-  if (record.consumedAt) {
-    return { ok: false, status: 400, error: "This verification code has already been used." };
-  }
-  if (new Date(record.expiresAt).getTime() <= Date.now()) {
-    return { ok: false, status: 400, error: "This verification code has expired. Request a new one." };
-  }
-  if (record.attempts >= OTP_MAX_ATTEMPTS) {
-    return { ok: false, status: 429, error: "Too many incorrect attempts. Request a new code." };
-  }
+  const active = challengeActive(record);
+  if (!active.ok) return active;
 
   if (record.provider === "supabase_email") {
     const verified = await verifyEmailOtp(record.email, otp.trim());
     if (!verified.ok) {
-      // Provider outages and provider-side throttling are not wrong codes, so
-      // do not burn an attempt for them.
       if (verified.status >= 500 || verified.status === 429) {
         return { ok: false, status: verified.status, error: verified.error };
       }
       record.attempts += 1;
-      if (col) {
-        await col.updateOne({ _id: challengeId }, { $set: { attempts: record.attempts } });
-      }
+      if (col) await col.updateOne({ _id: challengeId }, { $set: { attempts: record.attempts } });
       return { ok: false, status: 400, error: "Incorrect verification code." };
     }
   } else {
@@ -283,18 +292,111 @@ export async function verifySignupOtp(challengeId: string, otp: string, portal: 
       timingSafeEqualHex(record.otpHash as string, hashOtp(challengeId, otp.trim()));
     if (!match) {
       record.attempts += 1;
-      if (col) {
-        await col.updateOne({ _id: challengeId }, { $set: { attempts: record.attempts } });
-      }
+      if (col) await col.updateOne({ _id: challengeId }, { $set: { attempts: record.attempts } });
       return { ok: false, status: 400, error: "Incorrect verification code." };
     }
   }
 
-  record.consumedAt = new Date().toISOString();
-  if (col) {
-    await col.updateOne({ _id: challengeId }, { $set: { consumedAt: record.consumedAt } });
-  }
   return { ok: true, challenge: record };
+}
+
+/**
+ * Validates the OTP and atomically reserves the challenge for account creation.
+ * Reservation prevents concurrent reuse without permanently consuming on failure.
+ */
+export async function reserveSignupOtp(
+  challengeId: string,
+  otp: string,
+  portal: PortalKey,
+): Promise<VerifyOtpResult & { reservationId?: string }> {
+  const checked = await checkSignupOtp(challengeId, otp, portal);
+  if (!checked.ok) return checked;
+
+  const col = requireCollectionInProduction(await collection());
+  const reservationId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  if (col) {
+    const result = await col.updateOne(
+      { _id: challengeId, portal, consumedAt: null, reservedAt: null, expiresAt: { $gt: now } },
+      { $set: { reservedAt: now, reservationId } },
+    );
+    if (result.modifiedCount !== 1) {
+      return { ok: false, status: 409, error: "This verification code is already being used. Request a new code if sign-up did not complete." };
+    }
+  } else {
+    const record = memory().challenges.get(challengeId);
+    if (!record || record.portal !== portal || record.consumedAt || record.reservedAt || record.expiresAt <= now) {
+      return { ok: false, status: 409, error: "This verification code is already being used. Request a new code if sign-up did not complete." };
+    }
+    record.reservedAt = now;
+    record.reservationId = reservationId;
+  }
+
+  return { ok: true, challenge: { ...checked.challenge, reservedAt: now, reservationId }, reservationId };
+}
+
+/** Releases a reservation after a failed account-creation attempt so the user can retry. */
+export async function releaseSignupOtpReservation(challengeId: string, portal: PortalKey, reservationId: string): Promise<void> {
+  const col = requireCollectionInProduction(await collection());
+  if (col) {
+    await col.updateOne(
+      { _id: challengeId, portal, consumedAt: null, reservationId },
+      { $set: { reservedAt: null, reservationId: null } },
+    );
+    return;
+  }
+  const record = memory().challenges.get(challengeId);
+  if (record && record.portal === portal && !record.consumedAt && record.reservationId === reservationId) {
+    record.reservedAt = null;
+    record.reservationId = null;
+  }
+}
+
+/** Atomically finalizes a reserved OTP after account creation succeeds. */
+export async function finalizeSignupOtp(challengeId: string, portal: PortalKey, reservationId: string): Promise<boolean> {
+  const col = requireCollectionInProduction(await collection());
+  const now = new Date().toISOString();
+  if (col) {
+    const result = await col.updateOne(
+      { _id: challengeId, portal, consumedAt: null, reservationId },
+      { $set: { consumedAt: now, reservedAt: now } },
+    );
+    return result.modifiedCount === 1;
+  }
+  const record = memory().challenges.get(challengeId);
+  if (!record || record.portal !== portal || record.consumedAt || record.reservationId !== reservationId) return false;
+  record.consumedAt = now;
+  record.reservedAt = now;
+  return true;
+}
+
+/** Atomically consumes a previously validated OTP. Returns false if it was already consumed/invalid. */
+export async function consumeSignupOtp(challengeId: string, portal: PortalKey): Promise<boolean> {
+  const col = requireCollectionInProduction(await collection());
+  const now = new Date().toISOString();
+  if (col) {
+    const result = await col.updateOne(
+      { _id: challengeId, portal, consumedAt: null, expiresAt: { $gt: now } },
+      { $set: { consumedAt: now } },
+    );
+    return result.modifiedCount === 1;
+  }
+  const record = memory().challenges.get(challengeId);
+  if (!record || record.portal !== portal || record.consumedAt || record.expiresAt <= now) return false;
+  record.consumedAt = now;
+  return true;
+}
+
+/** Backward-compatible: validate and consume in one call. */
+export async function verifySignupOtp(challengeId: string, otp: string, portal: PortalKey): Promise<VerifyOtpResult> {
+  const reserved = await reserveSignupOtp(challengeId, otp, portal);
+  if (!reserved.ok) return reserved;
+  const reservationId = (reserved as { reservationId?: string }).reservationId as string;
+  const finalized = await finalizeSignupOtp(challengeId, portal, reservationId);
+  if (!finalized) {
+    return { ok: false, status: 400, error: "This verification code has already been used." };
+  }
+  return { ok: true, challenge: { ...reserved.challenge, consumedAt: new Date().toISOString() } };
 }
 
 export function normalizeSignupPhone(phone: string): string {
