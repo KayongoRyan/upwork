@@ -36,28 +36,33 @@ export function LoginForm({ portal }: { portal: CpmisPortalId }) {
   const [mode, setMode] = useState<Mode>("login");
 
   useEffect(() => {
-    if (searchParams.get("reset") === "1") setMode("reset-request");
+    if (searchParams.get("reset") === "1") setMode(searchParams.get("step") === "verify" ? "reset-verify" : "reset-request");
+    if (searchParams.get("resetDone") === "1") setMode("reset-done");
   }, [searchParams]);
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(searchParams.get("email") ?? "");
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [otp, setOtp] = useState("");
-  const [challengeId, setChallengeId] = useState<string | null>(null);
-  const [expiresAt, setExpiresAt] = useState<string | null>(null);
-  const [demoOtp, setDemoOtp] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Date.now());
-  const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
+  const [challengeId, setChallengeId] = useState<string | null>(searchParams.get("challengeId"));
+  const [expiresAt, setExpiresAt] = useState<string | null>(searchParams.get("expiresAt"));
+  const [demoOtp, setDemoOtp] = useState<string | null>(searchParams.get("demoOtp"));
+  const [now, setNow] = useState<number | null>(null);
+  const [mounted, setMounted] = useState(false);
+  const [error, setError] = useState<string | null>(searchParams.get("error"));
+  const [message, setMessage] = useState<string | null>(searchParams.get("message"));
   const [pending, setPending] = useState(false);
+
+  useEffect(() => { setMounted(true); }, []);
 
   useEffect(() => {
     if (!expiresAt || mode !== "reset-verify") return;
+    setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [expiresAt, mode]);
 
   const secondsLeft =
-    expiresAt && mode === "reset-verify"
+    expiresAt && mode === "reset-verify" && now !== null
       ? Math.max(0, Math.ceil((new Date(expiresAt).getTime() - now) / 1000))
       : null;
   const expired = secondsLeft === 0;
@@ -213,12 +218,13 @@ export function LoginForm({ portal }: { portal: CpmisPortalId }) {
       </p>
 
       {mode === "login" ? (
-        <form className="mt-6 grid gap-4" onSubmit={submitLogin}>
+        <form className="mt-6 grid gap-4" action="/api/auth/sign-in" method="post" onSubmit={submitLogin}>
+          <input type="hidden" name="portal" value={portal} />
           <Field label="Email" htmlFor="email">
-            <Input id="email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+            <Input id="email" name="email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
           </Field>
           <Field label="Password" htmlFor="password">
-            <Input id="password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+            <Input id="password" name="password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
           </Field>
           <div className="flex justify-end -mt-2">
             <button type="button" onClick={startReset} className="text-sm text-[#d97757] hover:underline">
@@ -231,9 +237,10 @@ export function LoginForm({ portal }: { portal: CpmisPortalId }) {
       ) : null}
 
       {mode === "reset-request" ? (
-        <form className="mt-6 grid gap-4" onSubmit={requestReset}>
+        <form className="mt-6 grid gap-4" action="/api/auth/password-reset/request-otp" method="post" onSubmit={requestReset}>
+          <input type="hidden" name="portal" value={portal} />
           <Field label="Email" htmlFor="reset-email">
-            <Input id="reset-email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+            <Input id="reset-email" name="email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
           </Field>
           {message ? <p className="text-sm text-emerald-700">{message}</p> : null}
           {error ? <p className="text-sm text-destructive">{error}</p> : null}
@@ -245,7 +252,11 @@ export function LoginForm({ portal }: { portal: CpmisPortalId }) {
       ) : null}
 
       {mode === "reset-verify" ? (
-        <form className="mt-6 grid gap-4" onSubmit={verifyReset}>
+        <form className="mt-6 grid gap-4" action="/api/auth/password-reset/verify-otp" method="post" onSubmit={verifyReset}>
+          <input type="hidden" name="portal" value={portal} />
+          <input type="hidden" name="challengeId" value={challengeId ?? ""} />
+          <input type="hidden" name="email" value={email} />
+          <input type="hidden" name="expiresAt" value={expiresAt ?? ""} />
           <div className="rounded-2xl bg-[#f7f4f2] px-4 py-3 text-sm text-black/65">
             <p><span className="font-medium text-black/80">Code sent to:</span> {email}</p>
             {countdown ? (
@@ -257,6 +268,7 @@ export function LoginForm({ portal }: { portal: CpmisPortalId }) {
           <Field label="Verification code" htmlFor="reset-otp">
             <Input
               id="reset-otp"
+              name="otp"
               inputMode="numeric"
               autoComplete="one-time-code"
               value={otp}
@@ -269,6 +281,7 @@ export function LoginForm({ portal }: { portal: CpmisPortalId }) {
           <Field label="New password" htmlFor="new-password" hint="At least 8 characters">
             <Input
               id="new-password"
+              name="newPassword"
               type="password"
               autoComplete="new-password"
               value={newPassword}
@@ -285,7 +298,7 @@ export function LoginForm({ portal }: { portal: CpmisPortalId }) {
           ) : null}
           {message ? <p className="text-sm text-emerald-700">{message}</p> : null}
           {error ? <p className="text-sm text-destructive">{error}</p> : null}
-          <Button type="submit" disabled={pending || expired || otp.length < 6 || newPassword.length < 8}>
+          <Button type="submit" disabled={pending || (mounted && (expired || otp.length < 6 || newPassword.length < 8))}>
             {pending ? "Resetting..." : "Reset password"}
           </Button>
           <button type="button" onClick={startReset} className="text-sm text-black/55 underline underline-offset-2 hover:text-black">
