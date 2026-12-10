@@ -371,6 +371,11 @@ export async function finalizeSignupOtp(challengeId: string, portal: PortalKey, 
 }
 
 /** Atomically consumes a previously validated OTP. Returns false if it was already consumed/invalid. */
+export async function getSignupOtpChallenge(challengeId: string, portal: PortalKey): Promise<SignupChallenge | null> {
+  const { record } = await loadSignupChallenge(challengeId, portal);
+  return record;
+}
+
 export async function consumeSignupOtp(challengeId: string, portal: PortalKey): Promise<boolean> {
   const col = requireCollectionInProduction(await collection());
   const now = new Date().toISOString();
