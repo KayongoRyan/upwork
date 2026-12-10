@@ -1149,6 +1149,7 @@ async function initialize(): Promise<AdminState> {
   if (!runtime) {
     store.__cpmisPortalState ??= createSeedState();
     store.__cpmisPortalMemory = true;
+    if (typeof store.__cpmisWorkspaceRevision !== "number") store.__cpmisWorkspaceRevision = 0;
     return store.__cpmisPortalState;
   }
 
@@ -1160,11 +1161,12 @@ async function initialize(): Promise<AdminState> {
     store.__cpmisPortalState = loaded;
     store.__cpmisPortalReady = true;
     store.__cpmisPortalMemory = false;
+    store.__cpmisWorkspaceRevision = await readWorkspaceRevision();
     return loaded;
   }
 
   const seed = createSeedState();
-  await persistStateAtomically(runtime, null, seed, { seedMarker: true });
+  await persistStateAtomically(runtime, null, seed, { seedMarker: true, expectedRevision: await readWorkspaceRevision() });
   await writeSchemaVersion(runtime, CURRENT_SCHEMA_VERSION);
   store.__cpmisPortalState = seed;
   store.__cpmisPortalReady = true;
@@ -1308,7 +1310,9 @@ async function applyNow(action: AdminAction): Promise<AdminState> {
     const runtime = requirePersistenceInProduction(await getMongoRuntime());
     if (runtime) {
       const seedMarker = action.type === "reset";
-      const expectedRevision = await readWorkspaceRevision();
+      const expectedRevision = typeof store.__cpmisWorkspaceRevision === "number"
+        ? store.__cpmisWorkspaceRevision
+        : await readWorkspaceRevision();
       try {
         await persistStateAtomically(runtime, state, next, { seedMarker, expectedRevision });
       } catch (error) {
