@@ -24,9 +24,24 @@ All seeded users in `lib/mock-data/seed.ts` can sign in with their role password
 
 ### Self-signup (QR + OTP)
 
-The Administrator portal includes a **QR Code** page in the navigation bar with a QR for each portal (Administrator, Project Manager, Site Engineer, Quantity Surveyor). Scanning a QR opens that portal's sign-up page where the user enters first/last name, phone number, email, and password. A 6-digit OTP is emailed through Supabase Auth; after verification the account is created as active for that portal role and the user is signed in.
+The Administrator portal includes a **QR Code** page in the navigation bar with a QR for each portal (Administrator, Project Manager, Site Engineer, Quantity Surveyor). Scanning a QR opens that portal's sign-up page where the user enters first/last name, phone number, email, and password. A 6-digit OTP is emailed to the user; after verification the account is created as active for that portal role and the user is signed in.
 
-Configure Supabase in `.env`:
+Configure email delivery in `.env`. App-owned SMTP is preferred when configured; Supabase Auth email remains a supported fallback:
+
+```env
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=465
+SMTP_USER=you@gmail.com
+SMTP_PASS=your-google-app-password
+SMTP_FROM=you@gmail.com
+SMTP_FROM_NAME=Vertexa Group
+# Optional: smtp | supabase | demo. Auto-detected when unset.
+OTP_EMAIL_PROVIDER=
+```
+
+For Gmail, create a Google **App Password** (2-Step Verification required) and use it as `SMTP_PASS`; the normal account password will not work.
+
+To use Supabase Auth email instead:
 
 ```env
 SUPABASE_URL=https://your-project.supabase.co
@@ -36,20 +51,9 @@ SUPABASE_ANON_KEY=...
 SUPABASE_EMAIL_OTP_TIMEOUT_MS=10000
 ```
 
-In the Supabase dashboard:
+Then, in the Supabase dashboard, enable the **Email** auth provider and add `{{ .Token }}` to **both** the **Magic Link** and **Confirm signup** email templates. Without `{{ .Token }}`, Supabase sends only a confirmation link and the user has no code to enter. Set the email OTP expiry to **600 seconds** if you want Supabase and the app to use the same 10-minute window.
 
-1. Enable the **Email** auth provider.
-2. Add `{{ .Token }}` to the **Magic Link** and **Confirm signup** email templates (new users may receive either) so the email shows the 6-digit code, for example:
-   ```html
-   <h2>Your CPMIS verification code</h2>
-   <p>Enter this code on the sign-up page: <strong>{{ .Token }}</strong></p>
-   <p>If you did not request this, you can ignore this email.</p>
-   ```
-   Remove the default confirmation link if you only want code entry. Clicking the link consumes the Supabase token before the signup page can verify it.
-3. Set the email OTP expiry to **600 seconds** in Auth settings if you want Supabase and the app to use the same 10-minute window. Keep the OTP length between 6 and 10 digits; the signup form accepts any code length in that range.
-4. Configure custom SMTP before production. Supabase's built-in email service is heavily rate-limited and is only suitable for testing.
-
-The app enforces its own 10-minute challenge expiry and 60-second resend throttle. If email delivery is not configured, existing email/password sign-in still works, but OTP signup returns a configuration error unless `OTP_DEMO_FALLBACK=true` (development only).
+The app enforces its own 10-minute challenge expiry and 60-second resend throttle. `OTP_DEMO_FALLBACK=true` shows a demo code only in development when delivery fails or is not configured; it is forced off in production. Password reset uses the same email provider and sends a confirmation email after the password changes.
 
 ## Run
 

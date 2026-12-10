@@ -31,6 +31,8 @@ import {
   removeUserCredential,
 } from "@/lib/server/auth";
 import { createSignupOtp, normalizeSignupEmail, normalizeSignupPhone, verifySignupOtp } from "@/lib/server/otp";
+import { createPasswordResetOtp, verifyPasswordResetOtp } from "@/lib/server/password-reset";
+import { sendPasswordResetConfirmationEmail } from "@/lib/server/mailer";
 import { verifyCsrfToken, applySessionCookieToExpress } from "../lib/auth-bridge";
 import { requireAnySession, requireSession } from "../lib/session";
 import { userSchema, projectSchema, employeeSchema, engineerReportSchema } from "@/lib/validations/schemas";
@@ -1273,5 +1275,114 @@ cpmisRemainingRouter.post("/auth/signup/verify-otp", async (req: Request, res: R
     if (error instanceof PersistenceError) return apiError(res, 503, "Sign-up could not be completed. Try again.", { requestId: req.requestId });
     console.error("[cpmis] signup verify-otp failed", error);
     return apiError(res, 500, "signup-failed", { requestId: req.requestId });
+  }
+});
+
+const passwordResetRequestSchema = z.object({
+  portal: z.enum(["administrator", "project_manager", "site_engineer", "quantity_surveyor"]),
+  email: z.string().email(),
+});
+
+cpmisRemainingRouter.post("/auth/password-reset/request-otp", async (req: Request, res: Response) => {
+  if (expressOriginError(req, res)) return;
+  const parsed = passwordResetRequestSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return apiError(res, 400, "validation-failed", {
+      message: parsed.error.issues[0]?.message ?? "Check the form.",
+      requestId: req.requestId,
+    });
+  }
+  const { portal } = parsed.data;
+  const email = normalizeSignupEmail(parsed.data.email);
+  const ip = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() || req.socket.remoteAddress || "local";
+  const limit = await checkLoginRateLimit(`password-reset:${ip}:${email}`);
+  if (!limit.ok) {
+    return apiError(res, 429, "rate-limited", {
+      message: `Too many attempts. Try again in ${limit.retryAfterSeconds}s.`,
+      requestId: req.requestId,
+    });
+  }
+
+  const state = await readState();
+  const user = state.users.find((u) => u.email.toLowerCase() === email);
+  if (!user) {
+    // Avoid account enumeration; respond as if request was accepted.
+    return res.json({ ok: true, delivery: "email" as const, message: "If an account exists for this email, a reset code was sent." });
+  }
+
+  try {
+    const result = await createPasswordResetOtp({ portal: portal as PortalKey, email });
+    if (!result.ok) return apiError(res, result.status, result.error, { requestId: req.requestId });
+    return res.json({
+      ok: true,
+      challengeId: result.challengeId,
+      expiresAt: result.expiresAt,
+      delivery: result.delivery,
+      ...(result.demoOtp ? { demoOtp: result.demoOtp } : {}),
+    });
+  } catch (error) {
+    if (error instanceof PersistenceError) {
+      return apiError(res, 503, "Password reset could not be started. Try again.", { requestId: req.requestId });
+    }
+    console.error("[cpmis] password reset request failed", error);
+    return apiError(res, 500, "password-reset-failed", { requestId: req.requestId });
+  }
+});
+
+const passwordResetVerifySchema = z.object({
+  portal: z.enum(["administrator", "project_manager", "site_engineer", "quantity_surveyor"]),
+  challengeId: z.string().min(1),
+  otp: z.string().trim().regex(/^\d{6,10}$/, "Enter the verification code"),
+  newPassword: z.string().min(8, "Password must be at least 8 characters"),
+});
+
+cpmisRemainingRouter.post("/auth/password-reset/verify-otp", async (req: Request, res: Response) => {
+  if (expressOriginError(req, res)) return;
+  const parsed = passwordResetVerifySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return apiError(res, 400, "validation-failed", {
+      message: parsed.error.issues[0]?.message ?? "Check the form.",
+      requestId: req.requestId,
+    });
+  }
+  const { portal, challengeId, otp, newPassword } = parsed.data;
+  const ip = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() || req.socket.remoteAddress || "local";
+  const limit = await checkLoginRateLimit(`password-reset-verify:${ip}:${challengeId}`);
+  if (!limit.ok) {
+    return apiError(res, 429, "rate-limited", {
+      message: `Too many attempts. Try again in ${limit.retryAfterSeconds}s.`,
+      requestId: req.requestId,
+    });
+  }
+
+  try {
+    const verified = await verifyPasswordResetOtp(challengeId, otp, portal as PortalKey);
+    if (!verified.ok) return apiError(res, verified.status, verified.error, { requestId: req.requestId });
+
+    const email = normalizeSignupEmail(verified.challenge.email);
+    const state = await readState();
+    const user = state.users.find((u) => u.email.toLowerCase() === email);
+    if (!user) {
+      return apiError(res, 404, "Account not found.", { requestId: req.requestId });
+    }
+
+    await setUserPassword(user.id, user.email, newPassword);
+
+    const confirmation = await sendPasswordResetConfirmationEmail(user.email);
+    if (!confirmation.ok) {
+      console.warn("[cpmis] password reset confirmation email not sent", { email: user.email, error: confirmation.error });
+    }
+
+    return res.json({
+      ok: true,
+      message: "Password reset successful. You can now sign in with your new password.",
+      confirmationEmailSent: confirmation.ok,
+    });
+  } catch (error) {
+    if (error instanceof PersistenceError) {
+      return apiError(res, 503, "Password reset could not be completed. Try again.", { requestId: req.requestId });
+    }
+    console.error("[cpmis] password reset verify failed", error);
+    return apiError(res, 500, "password-reset-failed", { requestId: req.requestId });
   }
 });
