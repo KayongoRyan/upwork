@@ -87,8 +87,34 @@ function makeDb() {
 const dbs = { administrator: makeDb(), project_manager: makeDb(), site_engineer: makeDb(), quantity_surveyor: makeDb() };
 function resetDbs() { for (const db of Object.values(dbs)) db.collections.clear(); }
 
+function snapshotDbs() {
+  const snap = new Map<string, Map<string, Map<string, Doc>>>();
+  for (const [dbName, db] of Object.entries(dbs) as any) {
+    const colSnap = new Map<string, Map<string, Doc>>();
+    for (const [colName, col] of db.collections.entries()) colSnap.set(colName, new Map(Array.from(col.entries()).map(([k,v]: any) => [k, { ...v }])));
+    snap.set(dbName, colSnap);
+  }
+  return snap;
+}
+function restoreDbs(snap: Map<string, Map<string, Map<string, Doc>>>) {
+  for (const [dbName, db] of Object.entries(dbs) as any) {
+    db.collections.clear();
+    const colSnap = snap.get(dbName);
+    if (!colSnap) continue;
+    for (const [colName, col] of colSnap.entries()) db.collections.set(colName, new Map(Array.from(col.entries()).map(([k,v]: any) => [k, { ...v }])));
+  }
+}
+
 const runtime = {
-  client: { startSession: () => ({ async withTransaction(fn: any) { return await fn(); }, async endSession() {} }) },
+  client: {
+    startSession: () => ({
+      async withTransaction(fn: any) {
+        const snap = snapshotDbs();
+        try { return await fn(); } catch (e) { restoreDbs(snap); throw e; }
+      },
+      async endSession() {},
+    }),
+  },
   dbs,
 };
 
@@ -204,8 +230,13 @@ describe("workspace revision CAS (two independent store instances)", () => {
     g.__cpmisPortalQueue = Promise.resolve();
 
     const result = await storeA.applyAction({ type: "add-project", project: { id: "p-from-a", name: "A" } } as any);
+
+    // Stale writer must NOT overwrite B's committed change; retry reloads fresh state.
     expect(result.projects.some((p: any) => p.id === "p-from-b")).toBe(true);
     expect(result.projects.some((p: any) => p.id === "p-from-a")).toBe(true);
+    expect(result.projects.filter((p: any) => p.id === "p-from-b").length).toBe(1);
+    expect(result.projects.filter((p: any) => p.id === "p-from-a").length).toBe(1);
     expect(await storeA.readWorkspaceRevision()).toBe(3);
   });
 });
+
