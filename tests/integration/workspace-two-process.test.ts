@@ -116,6 +116,44 @@ describe("two genuinely independent store instances (separate processes)", () =>
     expect(rj.projectIds).toContain("p-fresh-b");
     expect(rj.projectIds).toContain("p-stale-a");
   }, 120000);
+
+  it("executes simultaneous writes against the same project and different records", async () => {
+    const env = { MONGODB_URI: uri };
+    // Pick an existing project from seed.
+    const base = parseLastJson((await runWorker("read", {}, env)).stdout);
+    const projectId = base.projectIds[0];
+    expect(projectId).toBeTruthy();
+
+    const readyA = path.join(dbPath, "sim-a-ready.txt");
+    const readyB = path.join(dbPath, "sim-b-ready.txt");
+    const go = path.join(dbPath, "sim-go.txt");
+    for (const f of [readyA, readyB, go]) try { fs.unlinkSync(f); } catch {}
+
+    // Two independent processes load the same state/revision, then pause.
+    const procA = runWorker("create-task-stale", { id: "task-sim-a", projectId, title: "Sim A", readyFile: readyA, goFile: go }, env);
+    const procB = runWorker("create-task-stale", { id: "task-sim-b", projectId, title: "Sim B", readyFile: readyB, goFile: go }, env);
+
+    const start = Date.now();
+    while (!(fs.existsSync(readyA) && fs.existsSync(readyB))) {
+      if (Date.now() - start > 30000) throw new Error("sim workers not ready");
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    // Release both at once: simultaneous writes, same project, different task records.
+    fs.writeFileSync(go, "go");
+    const [a, b] = await Promise.all([procA, procB]);
+    expect(a.code).toBe(0);
+    expect(b.code).toBe(0);
+    const aj = parseLastJson(a.stdout);
+    const bj = parseLastJson(b.stdout);
+    expect(aj.ok).toBe(true);
+    expect(bj.ok).toBe(true);
+
+    // Both different records must exist after CAS conflict/retry resolution.
+    const final = parseLastJson((await runWorker("read", {}, env)).stdout);
+    expect(final.taskIds).toContain("task-sim-a");
+    expect(final.taskIds).toContain("task-sim-b");
+  }, 120000);
 });
 
 
