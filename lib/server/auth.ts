@@ -249,7 +249,11 @@ export async function setUserPasswordHash(userId: string, email: string, passwor
   } else {
     memory().credentials.set(userId, record);
   }
-  await destroySessionsForUser(userId);
+  // Best-effort: credential is already persisted; a session-cleanup failure
+  // should not roll back the password change.
+  await destroySessionsForUser(userId).catch((error) => {
+    console.error("[auth] session cleanup after credential persist failed", error);
+  });
 }
 
 export async function removeUserCredential(userId: string): Promise<void> {
@@ -380,6 +384,25 @@ export async function createSessionForUser(portal: PortalKey, user: UserAccount)
     memory().sessions[portal].set(record.tokenHash, record);
   }
   return { token, csrfToken };
+}
+
+/**
+ * Persists a credential then creates a session. If session creation fails,
+ * existing sessions are revoked but the credential is kept so the account
+ * remains sign-in-able (no inconsistent "user exists but no password" state).
+ */
+export async function persistCredentialAndCreateSession(
+  portal: PortalKey,
+  user: UserAccount,
+  passwordHash: string,
+): Promise<{ token: string; csrfToken: string }> {
+  await setUserPasswordHash(user.id, user.email, passwordHash);
+  try {
+    return await createSessionForUser(portal, user);
+  } catch (error) {
+    await destroySessionsForUser(user.id).catch(() => undefined);
+    throw error;
+  }
 }
 
 export async function getSessionUserByToken(portal: PortalKey, token: string): Promise<SessionUser | null> {
