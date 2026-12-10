@@ -37,10 +37,33 @@ function fromAddress(cfg: SmtpConfig): string {
   return name ? `"${name}" <${cfg.from}>` : cfg.from;
 }
 
+function maskEmail(email: string): string {
+  const [local = "", domain = ""] = email.split("@");
+  if (!domain) return "***";
+  const head = local.slice(0, 2);
+  return `${head}${local.length > 2 ? "***" : ""}@${domain}`;
+}
+
+function safeErrorDetails(error: unknown) {
+  if (!(error instanceof Error)) return { message: "unknown error" };
+  const details: Record<string, unknown> = {
+    name: error.name,
+    message: error.message,
+  };
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === "string") details.code = code;
+  const responseCode = (error as { responseCode?: unknown }).responseCode;
+  if (typeof responseCode === "number") details.responseCode = responseCode;
+  const command = (error as { command?: unknown }).command;
+  if (typeof command === "string") details.command = command;
+  return details;
+}
+
 async function sendMail(
   cfg: SmtpConfig,
   message: { to: string; subject: string; text: string; html: string },
 ): Promise<MailResult> {
+  const toMasked = maskEmail(message.to);
   try {
     const transporter = nodemailer.createTransport({
       host: cfg.host,
@@ -48,13 +71,27 @@ async function sendMail(
       secure: cfg.secure,
       auth: { user: cfg.user, pass: cfg.pass },
     });
-    await transporter.sendMail({ from: fromAddress(cfg), ...message });
+    const info = await transporter.sendMail({ from: fromAddress(cfg), ...message });
+    console.info("[mailer] email sent", {
+      to: toMasked,
+      subject: message.subject,
+      host: cfg.host,
+      port: cfg.port,
+      secure: cfg.secure,
+      messageId: typeof info?.messageId === "string" ? info.messageId : undefined,
+      accepted: Array.isArray(info?.accepted) ? info.accepted.length : undefined,
+      rejected: Array.isArray(info?.rejected) ? info.rejected.length : undefined,
+    });
     return { ok: true };
   } catch (error) {
-    console.error(
-      "[mailer] send failed",
-      error instanceof Error ? error.message : "unknown error",
-    );
+    console.error("[mailer] send failed", {
+      to: toMasked,
+      subject: message.subject,
+      host: cfg.host,
+      port: cfg.port,
+      secure: cfg.secure,
+      ...safeErrorDetails(error),
+    });
     return { ok: false, error: "Could not send email. Try again." };
   }
 }
