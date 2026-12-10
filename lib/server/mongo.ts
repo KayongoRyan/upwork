@@ -154,3 +154,14 @@ export async function resetMongoRuntime(reason?: unknown): Promise<void> {
 export function mongoAvailable(): boolean {
   return Boolean(store.__cpmisMongoRuntime);
 }
+
+export function isTransactionUnsupported(error: unknown): boolean {
+  const code = (error as { code?: number; codeName?: string })?.code;
+  const codeName = String((error as { codeName?: string })?.codeName ?? "");
+  const message = String((error as { message?: string })?.message ?? "");
+  return (
+    code === 20 ||
+    codeName === "IllegalOperation" ||
+    /Transaction numbers are only allowed|replica set|does not support transactions|Transaction support/i.test(message)
+  );
+}

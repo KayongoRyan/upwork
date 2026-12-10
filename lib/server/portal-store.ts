@@ -28,6 +28,7 @@ import { createSeedState } from "@/lib/mock-data/seed";
 import {
   getMongoRuntime,
   isMongoConnectivityError,
+  isTransactionUnsupported,
   PersistenceError,
   portalDatabaseName,
   requirePersistenceInProduction,
@@ -1073,17 +1074,6 @@ async function loadState(runtime: MongoRuntime): Promise<AdminState | null> {
   };
 }
 
-function isTransactionUnsupported(error: unknown): boolean {
-  const code = (error as { code?: number; codeName?: string })?.code;
-  const codeName = String((error as { codeName?: string })?.codeName ?? "");
-  const message = String((error as { message?: string })?.message ?? "");
-  return (
-    code === 20 ||
-    codeName === "IllegalOperation" ||
-    /Transaction numbers are only allowed|replica set|does not support transactions|Transaction support/i.test(message)
-  );
-}
-
 async function persistState(runtime: MongoRuntime, previous: AdminState | null, next: AdminState, session?: ClientSession) {
   const prevUsers = new Map((previous?.users ?? []).map((u) => [u.id, { role: u.role }]));
   const nextUsers = new Map(next.users.map((u) => [u.id, { role: u.role }]));
@@ -1133,7 +1123,13 @@ async function persistStateAtomically(
       unsupported = true;
     }
     if (unsupported) {
-      // Standalone MongoDB does not support multi-document transactions.
+      // Cross-database writes must be transactional in production.
+      if (process.env.NODE_ENV === "production") {
+        throw new PersistenceError(
+          new Error("MongoDB transactions are required for cross-database workspace writes in production. Use a replica set or mongos."),
+        );
+      }
+      // Standalone MongoDB (development) does not support multi-document transactions.
       // CAS the revision before writes so stale writers are rejected before mutating state.
       await bumpWorkspaceRevision(runtime, expectedRevision);
       await persistState(runtime, previous, next);
