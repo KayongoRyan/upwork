@@ -51,6 +51,25 @@ export function Header({
   const role = identity?.role ?? "Administrator";
   const unread = notifications.filter((item) => !item.read);
 
+  const postAuthAction = (action: string, confirmMessage?: string) => {
+    if (confirmMessage && !window.confirm(confirmMessage)) return;
+    const form = document.createElement("form");
+    form.method = "POST";
+    form.action = action;
+    const portalInput = document.createElement("input");
+    portalInput.type = "hidden";
+    portalInput.name = "portal";
+    portalInput.value = portal;
+    form.appendChild(portalInput);
+    const csrfInput = document.createElement("input");
+    csrfInput.type = "hidden";
+    csrfInput.name = "csrfToken";
+    csrfInput.value = viewer?.csrfToken ?? "";
+    form.appendChild(csrfInput);
+    document.body.appendChild(form);
+    form.submit();
+  };
+
   return (
     <header className="sticky top-0 z-[60] bg-light-gray/90 px-3 pt-3 pb-2 backdrop-blur sm:px-5 lg:px-6">
       <div className="flex items-center gap-2 sm:gap-3">
@@ -116,12 +135,22 @@ export function Header({
               {links.switchHref.startsWith("http") ? <a href={links.switchHref}>{links.switchLabel}</a> : <Link href={links.switchHref} prefetch={false}>{links.switchLabel}</Link>}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem asChild>
-              <form action="/api/auth/sign-out" method="post" className="w-full">
-                <input type="hidden" name="portal" value={portal} />
-                <input type="hidden" name="csrfToken" value={viewer?.csrfToken ?? ""} />
-                <button type="submit" className="w-full text-left">Sign out</button>
-              </form>
+            <DropdownMenuItem
+              onSelect={(e) => {
+                e.preventDefault();
+                postAuthAction("/api/auth/sign-out");
+              }}
+            >
+              Sign out
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              className="text-destructive focus:text-destructive"
+              onSelect={(e) => {
+                e.preventDefault();
+                postAuthAction("/api/auth/delete-account", "Delete your account? This cannot be undone.");
+              }}
+            >
+              Delete account
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

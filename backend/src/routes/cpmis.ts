@@ -188,6 +188,48 @@ cpmisRouter.post("/auth/sign-out", async (req: Request, res: Response) => {
   return res.json({ ok: true });
 });
 
+cpmisRouter.post("/auth/delete-account", async (req: Request, res: Response) => {
+  if (assertSameOrigin(req, res)) return;
+  const body = req.body ?? {};
+  const portal = String(body.portal ?? "");
+  if (!isPortalKey(portal)) return apiError(res, 400, "Unknown portal.", { requestId: req.requestId });
+  const token = readCookie(req, sessionCookieName(portal));
+  const session = token ? await getSessionUserByToken(portal, token) : null;
+  if (!session) return apiError(res, 401, "Sign in required.", { requestId: req.requestId });
+  const csrfError = verifyCsrfToken(req, session, typeof body.csrfToken === "string" ? body.csrfToken : null);
+  if (csrfError) return res.status(csrfError.status).json(csrfError.body);
+
+  try {
+    const state = await readState();
+    const user = state.users.find((u) => u.id === session.id);
+    if (!user) {
+      await destroySessionsForUser(session.id);
+      clearSessionCookieOnExpress(res, portal);
+      return res.json({ ok: true });
+    }
+    if (user.role === "administrator") {
+      const otherAdmins = state.users.filter((u) => u.role === "administrator" && u.status === "active" && u.id !== user.id);
+      if (otherAdmins.length === 0) {
+        return apiError(res, 409, "You cannot delete the last active administrator account.", { requestId: req.requestId });
+      }
+    }
+
+    await applyPortalAction("administrator", {
+      type: "delete-user",
+      id: user.id,
+      stamp: { id: nextId("act"), at: new Date().toISOString(), notificationId: `ntf-${nextId("ntf")}` },
+    } as any);
+    await removeUserCredential(user.id).catch(() => undefined);
+    await destroySessionsForUser(user.id);
+    clearSessionCookieOnExpress(res, portal);
+    return res.json({ ok: true });
+  } catch (error) {
+    if (error instanceof PersistenceError) return apiError(res, 503, "Account could not be deleted. Try again.", { requestId: req.requestId });
+    console.error("[cpmis] delete-account failed", error);
+    return apiError(res, 500, "delete-account-failed", { requestId: req.requestId });
+  }
+});
+
 cpmisRouter.get("/auth/session/:portal", async (req: Request, res: Response) => {
   const auth = await requireSession(req, res, String(req.params.portal));
   if (!auth) return;

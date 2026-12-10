@@ -1,0 +1,14 @@
+
+> upwork@0.1.0 dev
+> node server.js --dev
+
+✓ Running next.config.ts took 193ms
+Administrator  http://localhost:3000/admin
+Project manager  http://localhost:3001/pm
+Site engineer  http://localhost:3002/se
+Quantity surveyor  http://localhost:3003/qs
+Vertexa Group  http://localhost:3030/vertexa
+○ Compiling /qs/signup ...
+ GET /qs/signup 200 in 9.6s (next.js: 7.7s, proxy.ts: 122ms, application-code: 1820ms)
+ GET /qs/signup 200 in 399ms (next.js: 154ms, proxy.ts: 23ms, application-code: 221ms)
+ POST /api/auth/signup/request-otp 200 in 2.7s (next.js: 85ms, application-code: 2.6s)
