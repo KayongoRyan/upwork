@@ -84,6 +84,7 @@ const SEED_DOC = "seed";
 const SETTINGS_DOC = "org";
 const MONTHLY_DOC = "monthly";
 const SCHEMA_DOC = "schema";
+const WORKSPACE_REVISION_DOC = "workspace_revision";
 const CURRENT_SCHEMA_VERSION = 1;
 
 /* -------------------------------------------------------------------------- */
@@ -217,6 +218,8 @@ interface StoreGlobal {
   __cpmisPortalMemory?: boolean;
   __cpmisPortalInit?: Promise<AdminState>;
   __cpmisPortalQueue?: Promise<unknown>;
+  /** Monotonic shared workspace revision (memory fallback / last-known DB value). */
+  __cpmisWorkspaceRevision?: number;
 }
 
 const store = globalThis as typeof globalThis & StoreGlobal;
@@ -900,6 +903,46 @@ async function writeSchemaVersion(runtime: MongoRuntime, version: number, sessio
   );
 }
 
+type WorkspaceRevisionDoc = { _id: string; revision: number; updatedAt: string };
+
+function readWorkspaceRevisionMemory(): number {
+  return typeof store.__cpmisWorkspaceRevision === "number" ? store.__cpmisWorkspaceRevision : 0;
+}
+
+function bumpWorkspaceRevisionMemory(): number {
+  const next = readWorkspaceRevisionMemory() + 1;
+  store.__cpmisWorkspaceRevision = next;
+  return next;
+}
+
+export async function readWorkspaceRevision(): Promise<number> {
+  const runtime = requirePersistenceInProduction(await getMongoRuntime());
+  if (!runtime) return readWorkspaceRevisionMemory();
+  const doc = await runtime.dbs.administrator
+    .collection<WorkspaceRevisionDoc>("meta")
+    .findOne({ _id: WORKSPACE_REVISION_DOC });
+  const value = doc?.revision;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+async function bumpWorkspaceRevision(runtime: MongoRuntime, session?: ClientSession): Promise<number> {
+  const updatedAt = new Date().toISOString();
+  const res = await runtime.dbs.administrator
+    .collection<WorkspaceRevisionDoc>("meta")
+    .findOneAndUpdate(
+      { _id: WORKSPACE_REVISION_DOC },
+      {
+        $inc: { revision: 1 },
+        $set: { updatedAt },
+        $setOnInsert: { _id: WORKSPACE_REVISION_DOC },
+      },
+      { upsert: true, returnDocument: "after", ...(session ? { session } : {}) },
+    );
+  const revision = typeof res?.revision === "number" ? res.revision : 0;
+  store.__cpmisWorkspaceRevision = revision;
+  return revision;
+}
+
 async function runMigrations(runtime: MongoRuntime): Promise<void> {
   const current = await readSchemaVersion(runtime);
   const pending = MIGRATIONS.filter((m) => m.version > current).sort((a, b) => a.version - b.version);
@@ -1060,6 +1103,7 @@ async function persistStateAtomically(
       await session.withTransaction(async () => {
         await persistState(runtime, previous, next, session);
         if (seedMarker) await markSeeded(runtime.dbs.administrator, session);
+        await bumpWorkspaceRevision(runtime, session);
       });
     } catch (error) {
       if (!isTransactionUnsupported(error)) throw error;
@@ -1071,6 +1115,7 @@ async function persistStateAtomically(
       // avoid the delete-all/insert-all window of the previous implementation.
       await persistState(runtime, previous, next);
       if (seedMarker) await markSeeded(runtime.dbs.administrator);
+      await bumpWorkspaceRevision(runtime);
     }
   } finally {
     await session.endSession().catch(() => undefined);
@@ -1268,6 +1313,7 @@ async function applyNow(action: AdminAction): Promise<AdminState> {
 
   // Only publish the new state after it has been persisted (or the preview is
   // intentionally running without MongoDB in development).
+  if (!runtime) bumpWorkspaceRevisionMemory();
   store.__cpmisPortalState = next;
   return next;
 }
