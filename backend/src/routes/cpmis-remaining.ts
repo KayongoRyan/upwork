@@ -1310,9 +1310,19 @@ cpmisRemainingRouter.post("/auth/signup/verify-otp", async (req: Request, res: R
     }
 
     // 4) Create session. If this fails, the account exists and the user can sign in.
-    const session = await createSessionForUser(portal as PortalKey, { ...user, id });
-    applySessionCookieToExpress(res, portal as PortalKey, session.token);
-    return res.json({ ok: true, redirectTo: portalHome(portal as PortalKey) });
+    try {
+      const session = await createSessionForUser(portal as PortalKey, { ...user, id });
+      applySessionCookieToExpress(res, portal as PortalKey, session.token);
+      return res.json({ ok: true, redirectTo: portalHome(portal as PortalKey) });
+    } catch (sessionError) {
+      console.error("[cpmis] signup session creation failed after account persisted", sessionError);
+      return res.status(201).json({
+        ok: true,
+        accountCreated: true,
+        redirectTo: `${portalHome(portal as PortalKey)}/login`,
+        message: "Account created. Please sign in.",
+      });
+    }
   } catch (error) {
     if (error instanceof PersistenceError) return apiError(res, 503, "Sign-up could not be completed. Try again.", { requestId: req.requestId });
     console.error("[cpmis] signup verify-otp failed", error);
