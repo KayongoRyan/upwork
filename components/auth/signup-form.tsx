@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/input";
 import type { CpmisPortalId } from "@/lib/portals";
@@ -25,29 +25,46 @@ type Step = "details" | "otp";
 
 export function SignupForm({ portal }: { portal: CpmisPortalId }) {
   const router = useRouter();
-  const [step, setStep] = useState<Step>("details");
-  const [firstName, setFirstName] = useState("");
-  const [lastName, setLastName] = useState("");
-  const [phone, setPhone] = useState("");
-  const [email, setEmail] = useState("");
+  const search = useSearchParams();
+  const [step, setStep] = useState<Step>(search.get("step") === "otp" && search.get("challengeId") ? "otp" : "details");
+  const [firstName, setFirstName] = useState(search.get("firstName") ?? "");
+  const [lastName, setLastName] = useState(search.get("lastName") ?? "");
+  const [phone, setPhone] = useState(search.get("phone") ?? "");
+  const [email, setEmail] = useState(search.get("email") ?? "");
   const [password, setPassword] = useState("");
   const [otp, setOtp] = useState("");
-  const [challengeId, setChallengeId] = useState<string | null>(null);
-  const [demoOtp, setDemoOtp] = useState<string | null>(null);
-  const [expiresAt, setExpiresAt] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Date.now());
-  const [error, setError] = useState<string | null>(null);
+  const [challengeId, setChallengeId] = useState<string | null>(search.get("challengeId"));
+  const [demoOtp, setDemoOtp] = useState<string | null>(search.get("demoOtp"));
+  const [expiresAt, setExpiresAt] = useState<string | null>(search.get("expiresAt"));
+  const [now, setNow] = useState<number | null>(null);
+  const [mounted, setMounted] = useState(false);
+  const [error, setError] = useState<string | null>(search.get("error"));
   const [pending, setPending] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(
+    search.get("step") === "otp" && search.get("challengeId")
+      ? (search.get("delivery") === "demo"
+          ? "Demo mode: use the code shown below."
+          : (search.get("email")
+              ? (search.get("resent") === "1"
+                  ? `A new verification code was sent to ${search.get("email")}. Check your inbox and spam/junk folder.`
+                  : `Verification code sent to ${search.get("email")}. Check your inbox and spam/junk folder.`)
+              : null))
+      : null,
+  );
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   useEffect(() => {
     if (!expiresAt || step !== "otp") return;
+    setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [expiresAt, step]);
 
   const secondsLeft =
-    expiresAt && step === "otp" ? Math.max(0, Math.ceil((new Date(expiresAt).getTime() - now) / 1000)) : null;
+    expiresAt && step === "otp" && now !== null ? Math.max(0, Math.ceil((new Date(expiresAt).getTime() - now) / 1000)) : null;
 
   async function requestOtp(e: React.FormEvent) {
     e.preventDefault();
@@ -123,15 +140,49 @@ export function SignupForm({ portal }: { portal: CpmisPortalId }) {
     }
   }
 
-  function resend() {
+  async function resend() {
+    if (pending || !challengeId) return;
+    setError(null);
+    setMessage(null);
+    setPending(true);
+    try {
+      const res = await fetch("/api/auth/signup/resend-otp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ portal, challengeId }),
+      });
+      const data = (await res.json().catch(() => null)) as
+        | { ok?: boolean; error?: string; challengeId?: string; expiresAt?: string; delivery?: "email" | "demo"; demoOtp?: string }
+        | null;
+      if (!res.ok || !data?.ok || !data.challengeId) {
+        setError(data?.error ?? "Could not resend verification code. Please try again.");
+        return;
+      }
+      setChallengeId(data.challengeId);
+      setExpiresAt(data.expiresAt ?? null);
+      setNow(Date.now());
+      setDemoOtp(data.demoOtp ?? null);
+      setOtp("");
+      setMessage(
+        data.delivery === "demo"
+          ? "Demo mode: use the new code shown below."
+          : `A new verification code was sent to ${email}. Check your inbox and spam/junk folder.`,
+      );
+    } catch {
+      setError("Could not reach the server. Please try again.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  function backToDetails() {
     if (pending) return;
-    // Preserve entered signup details so the user can resend without retyping.
     setOtp("");
     setChallengeId(null);
     setDemoOtp(null);
     setExpiresAt(null);
     setStep("details");
-    setMessage("Update your details if needed, then request a new code.");
+    setMessage("Edit your details, then request a new code.");
     setError(null);
   }
 
@@ -150,30 +201,36 @@ export function SignupForm({ portal }: { portal: CpmisPortalId }) {
       </p>
 
       {step === "details" ? (
-        <form className="mt-6 grid gap-4" onSubmit={requestOtp}>
+        <form className="mt-6 grid gap-4" action="/api/auth/signup/request-otp" method="post" onSubmit={requestOtp}>
+          <input type="hidden" name="portal" value={portal} />
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="First name" htmlFor="firstName">
-              <Input id="firstName" value={firstName} onChange={(e) => setFirstName(e.target.value)} required />
+              <Input id="firstName" name="firstName" value={firstName} onChange={(e) => setFirstName(e.target.value)} required />
             </Field>
             <Field label="Last name" htmlFor="lastName">
-              <Input id="lastName" value={lastName} onChange={(e) => setLastName(e.target.value)} required />
+              <Input id="lastName" name="lastName" value={lastName} onChange={(e) => setLastName(e.target.value)} required />
             </Field>
           </div>
           <Field label="Phone number" htmlFor="phone" hint="Use international format, e.g. +2507...">
-            <Input id="phone" type="tel" autoComplete="tel" value={phone} onChange={(e) => setPhone(e.target.value)} required />
+            <Input id="phone" name="phone" type="tel" autoComplete="tel" value={phone} onChange={(e) => setPhone(e.target.value)} required />
           </Field>
           <Field label="Email" htmlFor="email">
-            <Input id="email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+            <Input id="email" name="email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
           </Field>
           <Field label="Password" htmlFor="password" hint="At least 8 characters">
-            <Input id="password" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} />
+            <Input id="password" name="password" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} />
           </Field>
           {message ? <p className="rounded-xl bg-[#f7f4f2] px-3 py-2 text-sm text-black/70">{message}</p> : null}
           {error ? <p role="alert" className="rounded-xl bg-destructive/5 px-3 py-2 text-sm text-destructive">{error}</p> : null}
           <Button type="submit" disabled={pending}>{pending ? "Sending code..." : "Send verification code"}</Button>
         </form>
       ) : (
-        <form className="mt-6 grid gap-4" onSubmit={verifyOtp}>
+        <form className="mt-6 grid gap-4" action="/api/auth/signup/verify-otp" method="post" onSubmit={verifyOtp}>
+          <input type="hidden" name="portal" value={portal} />
+          <input type="hidden" name="challengeId" value={challengeId ?? ""} />
+          <input type="hidden" name="email" value={email} />
+          <input type="hidden" name="phone" value={phone} />
+          <input type="hidden" name="expiresAt" value={expiresAt ?? ""} />
           <div className="rounded-2xl bg-[#f7f4f2] px-4 py-3 text-sm text-black/65">
             <p><span className="font-medium text-black/80">Code sent to:</span> {email}</p>
             <p><span className="font-medium text-black/80">Phone:</span> {phone}</p>
@@ -186,6 +243,7 @@ export function SignupForm({ portal }: { portal: CpmisPortalId }) {
           <Field label="Verification code" htmlFor="otp">
             <Input
               id="otp"
+              name="otp"
               inputMode="numeric"
               autoComplete="one-time-code"
               value={otp}
@@ -204,10 +262,24 @@ export function SignupForm({ portal }: { portal: CpmisPortalId }) {
           ) : null}
           {message ? <p className="rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{message}</p> : null}
           {error ? <p role="alert" className="rounded-xl bg-destructive/5 px-3 py-2 text-sm text-destructive">{error}</p> : null}
-          <Button type="submit" disabled={pending || expired || otp.length < 6}>{pending ? "Verifying..." : "Verify and create account"}</Button>
-          <button type="button" onClick={resend} className="text-sm text-black/55 underline underline-offset-2 hover:text-black">
-            Edit details or resend code
-          </button>
+          <Button type="submit" disabled={pending || (mounted && (expired || otp.length < 6))}>{pending ? "Verifying..." : "Verify and create account"}</Button>
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <button
+              type="submit"
+              formAction="/api/auth/signup/resend-otp"
+              formMethod="post"
+              formNoValidate
+              onClick={(e) => { e.preventDefault(); void resend(); }}
+              disabled={pending || !challengeId || (mounted && !expired)}
+              className="text-sm font-medium text-black/70 underline underline-offset-2 hover:text-black disabled:opacity-50"
+              title={mounted && !expired ? "You can resend after the countdown finishes." : "Send a new code"}
+            >
+              {pending ? "Sending..." : "Resend code"}
+            </button>
+            <button type="button" onClick={backToDetails} disabled={pending} className="text-sm text-black/50 underline underline-offset-2 hover:text-black disabled:opacity-50">
+              Edit details
+            </button>
+          </div>
         </form>
       )}
 

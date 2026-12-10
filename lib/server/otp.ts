@@ -376,6 +376,60 @@ export async function getSignupOtpChallenge(challengeId: string, portal: PortalK
   return record;
 }
 
+export async function resendSignupOtp(challengeId: string, portal: PortalKey): Promise<CreateOtpResult> {
+  const { col, record } = await loadSignupChallenge(challengeId, portal);
+  if (!record) return { ok: false, status: 400, error: "Verification session not found. Please start signup again." };
+  if (record.consumedAt) return { ok: false, status: 400, error: "This verification code has already been used." };
+
+  const now = new Date();
+  const recentCutoff = new Date(now.getTime() - RESEND_MIN_MS).toISOString();
+  if (record.lastSentAt > recentCutoff) {
+    return { ok: false, status: 429, error: "A code was just sent. Please wait a minute before requesting another." };
+  }
+
+  const resolved = resolveOtpDeliveryProvider();
+  if (resolved.error) return { ok: false, status: 503, error: resolved.error };
+  const provider = resolved.provider;
+  const demoFallback = demoOtpFallbackEnabled();
+  const useDemo = provider === "demo";
+  const localOtp = useDemo || provider === "smtp" ? generateOtp() : null;
+  const portalLabel = portals.find((p) => p.id === portal)?.label ?? "CPMIS";
+
+  const patch: Partial<SignupChallenge> = {
+    otpHash: localOtp ? hashOtp(challengeId, localOtp) : null,
+    provider: useDemo ? "demo" : provider === "smtp" ? "smtp_email" : "supabase_email",
+    attempts: 0,
+    lastSentAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + OTP_TTL_MS).toISOString(),
+    reservedAt: null,
+    reservationId: null,
+  };
+
+  // Persist patch before sending.
+  if (col) {
+    await col.updateOne({ _id: challengeId, portal }, { $set: patch });
+  } else {
+    Object.assign(record, patch);
+  }
+
+  if (!useDemo) {
+    const sent = provider === "smtp"
+      ? await sendSignupOtpEmail({ to: record.email, code: localOtp as string, portalLabel })
+      : await sendEmailOtp(record.email);
+    if (!sent.ok) {
+      const status = "status" in sent && typeof sent.status === "number" ? sent.status : 502;
+      if (!demoFallback) return { ok: false, status, error: sent.error };
+      const fallbackOtp = generateOtp();
+      const fallbackPatch = { provider: "demo" as const, otpHash: hashOtp(challengeId, fallbackOtp), lastSentAt: now.toISOString(), expiresAt: patch.expiresAt };
+      if (col) await col.updateOne({ _id: challengeId, portal }, { $set: fallbackPatch });
+      else Object.assign(record, fallbackPatch);
+      return { ok: true, challengeId, expiresAt: String(patch.expiresAt), delivery: "demo", demoOtp: fallbackOtp };
+    }
+  }
+
+  return { ok: true, challengeId, expiresAt: String(patch.expiresAt), delivery: useDemo ? "demo" : "email", ...(useDemo ? { demoOtp: localOtp as string } : {}) };
+}
+
 export async function consumeSignupOtp(challengeId: string, portal: PortalKey): Promise<boolean> {
   const col = requireCollectionInProduction(await collection());
   const now = new Date().toISOString();

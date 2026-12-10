@@ -30,7 +30,7 @@ import {
   setUserPasswordHash,
   removeUserCredential,
 } from "@/lib/server/auth";
-import { createSignupOtp, finalizeSignupOtp, getSignupOtpChallenge, normalizeSignupEmail, normalizeSignupPhone, releaseSignupOtpReservation, reserveSignupOtp } from "@/lib/server/otp";
+import { createSignupOtp, finalizeSignupOtp, getSignupOtpChallenge, normalizeSignupEmail, normalizeSignupPhone, releaseSignupOtpReservation, resendSignupOtp, reserveSignupOtp } from "@/lib/server/otp";
 import { createPasswordResetOtp, verifyPasswordResetOtp } from "@/lib/server/password-reset";
 import { sendPasswordResetConfirmationEmail } from "@/lib/server/mailer";
 import { verifyCsrfToken, applySessionCookieToExpress } from "../lib/auth-bridge";
@@ -1216,6 +1216,31 @@ cpmisRemainingRouter.post("/auth/signup/request-otp", async (req: Request, res: 
     if (error instanceof PersistenceError) return apiError(res, 503, "Sign-up could not be started. Try again.", { requestId: req.requestId });
     console.error("[cpmis] signup request-otp failed", error);
     return apiError(res, 500, "signup-failed", { requestId: req.requestId });
+  }
+});
+
+const resendSignupSchema = z.object({
+  portal: z.enum(["administrator", "project_manager", "site_engineer", "quantity_surveyor"]),
+  challengeId: z.string().min(1),
+});
+
+cpmisRemainingRouter.post("/auth/signup/resend-otp", async (req: Request, res: Response) => {
+  if (expressOriginError(req, res)) return;
+  const parsed = resendSignupSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return apiError(res, 400, "validation-failed", { message: "Invalid resend request.", requestId: req.requestId });
+  const { portal, challengeId } = parsed.data;
+  const ip = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() || req.socket.remoteAddress || "local";
+  const limit = await checkLoginRateLimit(`signup-resend:${ip}:${challengeId}`);
+  if (!limit.ok) return apiError(res, 429, "rate-limited", { message: `Too many attempts. Try again in ${limit.retryAfterSeconds}s.`, requestId: req.requestId });
+
+  try {
+    const result = await resendSignupOtp(challengeId, portal as PortalKey);
+    if (!result.ok) return apiError(res, result.status, result.error, { requestId: req.requestId });
+    return res.json({ ok: true, challengeId: result.challengeId, expiresAt: result.expiresAt, delivery: result.delivery, ...(result.demoOtp ? { demoOtp: result.demoOtp } : {}) });
+  } catch (error) {
+    if (error instanceof PersistenceError) return apiError(res, 503, "Could not resend verification code. Try again.", { requestId: req.requestId });
+    console.error("[cpmis] signup resend-otp failed", error);
+    return apiError(res, 500, "signup-resend-failed", { requestId: req.requestId });
   }
 });
 
