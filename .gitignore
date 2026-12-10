@@ -55,3 +55,7 @@ next-env.d.ts
 backend/.venv/
 backend/**/__pycache__/
 *.pyc
+
+# local MongoDB replica-set data
+.mongo-rs-data/
+.mongo-rs-test-data/

@@ -14,7 +14,9 @@
     "test:unit": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",
     "backup:mongo": "node backend/scripts/backup-mongo.mjs",
-    "restore:mongo": "node backend/scripts/restore-mongo.mjs"
+    "restore:mongo": "node backend/scripts/restore-mongo.mjs",
+    "mongo:rs": "node backend/scripts/mongo-replicaset.mjs",
+    "test:integration:rs": "node backend/scripts/run-integration-rs.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^7.0.3",
