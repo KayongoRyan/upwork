@@ -4,6 +4,8 @@ import { redirect } from "next/navigation";
 import { NextResponse } from "next/server";
 import {
   getMongoRuntime,
+  isTransactionUnsupported,
+  PersistenceError,
   requireCollectionInProduction,
   requirePersistenceInProduction,
   type PortalKey,
@@ -492,16 +494,41 @@ async function destroySessionByHash(portal: PortalKey, tokenHash: string) {
 }
 
 export async function destroySessionsForUser(userId: string): Promise<void> {
-  for (const portal of Object.keys(SESSION_COOKIE) as PortalKey[]) {
-    const collection = requireCollectionInProduction(await sessionsCollection(portal));
-    if (collection) {
-      await collection.deleteMany({ userId });
-    } else {
+  const runtime = requirePersistenceInProduction(await getMongoRuntime());
+  if (!runtime) {
+    for (const portal of Object.keys(SESSION_COOKIE) as PortalKey[]) {
       const store = memory().sessions[portal];
       for (const [hash, rec] of store.entries()) {
         if (rec.userId === userId) store.delete(hash);
       }
     }
+    return;
+  }
+
+  const portals = Object.keys(SESSION_COOKIE) as PortalKey[];
+  const session = runtime.client.startSession();
+  try {
+    let unsupported = false;
+    try {
+      await session.withTransaction(async () => {
+        for (const portal of portals) {
+          await runtime.dbs[portal].collection("sessions").deleteMany({ userId }, { session });
+        }
+      });
+    } catch (error) {
+      if (!isTransactionUnsupported(error)) throw error;
+      unsupported = true;
+    }
+    if (unsupported) {
+      if (process.env.NODE_ENV === "production") {
+        throw new PersistenceError(new Error("MongoDB transactions are required for cross-database session writes in production."));
+      }
+      for (const portal of portals) {
+        await runtime.dbs[portal].collection("sessions").deleteMany({ userId });
+      }
+    }
+  } finally {
+    await session.endSession().catch(() => undefined);
   }
 }
 
