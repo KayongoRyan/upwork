@@ -8,7 +8,7 @@ const next = require("next");
 
 // Preferred ports. Keep the ids and homes in sync with lib/portals.ts.
 // If a port is taken, the next candidate is preferred + 10, then + 20, and so on.
-const portals = [
+const defaultPortals = [
   { id: "administrator", label: "Administrator", port: 3000, home: "/admin" },
   { id: "project_manager", label: "Project manager", port: 3001, home: "/pm" },
   { id: "site_engineer", label: "Site engineer", port: 3002, home: "/se" },
@@ -16,9 +16,20 @@ const portals = [
   { id: "vertexa", label: "Vertexa Group", port: 3030, home: "/vertexa" },
 ];
 
+function resolvePortalPort(portal) {
+  const envKey = `CPMIS_PORT_${portal.id.toUpperCase()}`;
+  const raw = process.env[envKey];
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 && n < 65536 ? n : portal.port;
+}
+
+const portals = defaultPortals.map((portal) => ({ ...portal, port: resolvePortalPort(portal) }));
+
 const hostname = process.env.HOST?.trim() || "localhost";
+const bindHost = process.env.CPMIS_BIND_HOST?.trim() || process.env.BIND_HOST?.trim() || "";
 const step = 10;
 const attempts = 50;
+const servers = new Set();
 const app = next({ dev, hostname, turbopack: dev });
 const handle = app.getRequestHandler();
 
@@ -26,6 +37,41 @@ app.prepare().then(() => {
   const upgrade = app.getUpgradeHandler();
   for (const portal of portals) bindPortal(portal, upgrade, 0);
 });
+
+let shuttingDown = false;
+async function shutdown(signal = "signal") {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[server] shutdown start (${signal})`);
+  const force = setTimeout(() => {
+    console.error("[server] shutdown timeout, forcing exit");
+    process.exit(1);
+  }, 10_000);
+  force.unref?.();
+  await Promise.allSettled(
+    Array.from(servers).map(
+      (server) =>
+        new Promise((resolve) => {
+          try {
+            server.close(() => resolve());
+          } catch {
+            resolve();
+          }
+        }),
+    ),
+  );
+  try {
+    if (typeof app.close === "function") await app.close();
+  } catch (error) {
+    console.error("[server] app close error", error);
+  }
+  clearTimeout(force);
+  console.log("[server] shutdown complete");
+  process.exit(0);
+}
+
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
 function createPortalServer(upgrade) {
   const server = createServer((req, res) => {
@@ -46,6 +92,8 @@ function createPortalServer(upgrade) {
   server.on("upgrade", (req, socket, head) => {
     upgrade(req, socket, head).catch(() => socket.destroy());
   });
+  servers.add(server);
+  server.on("close", () => servers.delete(server));
   return server;
 }
 
@@ -66,6 +114,26 @@ function bindPortal(portal, upgrade, attempt) {
   }
 
   const port = portal.port + attempt * step;
+  const explicitHost = bindHost || (hostname === "0.0.0.0" || hostname === "::" ? hostname : "");
+
+  // Container/all-interface mode: bind once on the requested host.
+  if (explicitHost === "0.0.0.0" || explicitHost === "::") {
+    const server = createPortalServer(upgrade);
+    server.once("error", (error) => {
+      if (error.code === "EADDRINUSE") {
+        console.warn(`${portal.label}  ${port} is in use, trying ${port + step}`);
+        bindPortal(portal, upgrade, attempt + 1);
+        return;
+      }
+      console.error(error);
+    });
+    server.listen(port, explicitHost, () => announce(portal, port));
+    return;
+  }
+
+  // Local dev default: bind IPv4 loopback and also try IPv6 loopback (Windows
+  // localhost resolves to both). This preserves existing local behavior.
+  const loopbackHost = explicitHost || "127.0.0.1";
   const v4 = createPortalServer(upgrade);
   v4.once("error", (error) => {
     if (error.code === "EADDRINUSE") {
@@ -75,10 +143,9 @@ function bindPortal(portal, upgrade, attempt) {
     }
     console.error(error);
   });
-  // localhost is both 127.0.0.1 and ::1 on Windows. Binding the hostname once
-  // only accepts whichever family DNS returns first, and the other hangs.
-  v4.listen(port, "127.0.0.1", () => {
+  v4.listen(port, loopbackHost, () => {
     announce(portal, port);
+    if (loopbackHost !== "127.0.0.1" && loopbackHost !== "localhost") return;
     const v6 = createPortalServer(upgrade);
     v6.once("error", (error) => {
       console.warn(`${portal.label}  IPv6 ${port} unavailable (${error.code})`);

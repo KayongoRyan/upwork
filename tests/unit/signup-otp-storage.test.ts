@@ -88,7 +88,7 @@ describe("signup OTP durable storage", () => {
     });
     expect(created.ok).toBe(true);
     expect(insertOne).toHaveBeenCalledTimes(1);
-    const doc = insertOne.mock.calls[0][0] as any;
+    const doc = (insertOne.mock.calls as any[][])[0]?.[0] as any;
     expect(doc.portal).toBe("project_manager");
     expect(doc.email).toBe("b@example.com");
     expect(doc.expiresAt).toBeTruthy();
