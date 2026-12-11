@@ -1,0 +1,38 @@
+﻿# Dependencies / build outputs
+node_modules
+backend/node_modules
+.next
+out
+build
+coverage
+
+# Git / editor
+.git
+.github
+.vscode
+
+# Env / secrets (runtime-provided)
+.env
+.env.*
+!.env.example
+!.env.docker.example
+
+# Local data / runtime artifacts
+.mongo-data
+.mongo-rs-data
+.mongo-rs-test-data
+data/uploads
+backups
+*.log
+_devout*.log
+_deverr*.log
+
+# Python local env/cache
+backend/.venv
+**/__pycache__
+*.pyc
+
+# Misc
+.DS_Store
+*.pem
+*.tsbuildinfo

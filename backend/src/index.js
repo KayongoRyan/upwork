@@ -173,14 +173,30 @@ connectDb()
     logger.warn("mongo.unavailable", { help: mongoStartupHelp, message: error?.message });
   });
 
-async function shutdown() {
-  server.close();
-  await closeDb();
-  process.exit(0);
+let shuttingDown = false;
+async function shutdown(signal = "signal") {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info("server.shutdown.start", { signal });
+  const force = setTimeout(() => {
+    logger.error("server.shutdown.timeout", { signal });
+    process.exit(1);
+  }, 10_000);
+  force.unref?.();
+  server.close(async () => {
+    try {
+      await closeDb();
+      logger.info("server.shutdown.complete", { signal });
+      process.exit(0);
+    } catch (error) {
+      logger.error("server.shutdown.error", error, { signal });
+      process.exit(1);
+    }
+  });
 }
 
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
 process.on("unhandledRejection", (reason) => {
   logger.error("process.unhandled_rejection", reason);
 });
