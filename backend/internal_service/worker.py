@@ -112,6 +112,7 @@ class WorkerRunner:
             worker_id=self.worker_id,
         )
         self._registered = True
+        self._touch_health_file()
         log.info("worker.registered worker_id=%s types=%s", self.worker_id, self.job_types or ["*"])
 
     async def run_forever(self) -> None:
@@ -142,10 +143,21 @@ class WorkerRunner:
     def request_stop(self) -> None:
         self._stop.set()
 
+    def _touch_health_file(self) -> None:
+        path = os.getenv("INTERNAL_WORKER_HEALTH_FILE", "").strip()
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(datetime.now(timezone.utc).isoformat())
+        except Exception:
+            log.exception("worker.health_file_write_failed path=%s", path)
+
     async def _worker_heartbeat_loop(self) -> None:
         while not self._stop.is_set():
             try:
                 await self.coordinator.heartbeat(self.worker_id, metadata={"lastLoopAt": datetime.now(timezone.utc).isoformat()})
+                self._touch_health_file()
             except Exception:
                 log.exception("worker.heartbeat_failed worker_id=%s", self.worker_id)
             try:
