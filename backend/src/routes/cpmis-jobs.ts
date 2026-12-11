@@ -6,7 +6,7 @@ import { verifyCsrfToken } from "../lib/auth-bridge";
 import { readState } from "@/lib/server/portal-store";
 import { canAccessProject } from "../lib/rbac";
 import { internalService, InternalServiceError } from "../lib/internalServiceClient.js";
-import { logger } from "../lib/logger.ts";
+import { logger } from "../lib/logger";
 
 export const cpmisJobsRouter = Router();
 
@@ -26,17 +26,17 @@ function scopeStateForReports(state: any, auth: any, projectId: string) {
   let scoped = state;
   const role = auth.session.role;
   if (role === "project_manager") {
-    const ids = new Set(state.projects.filter((p: any) => p.managerId === auth.session.id).map((p: any) => p.id));
+    const ids = new Set<string>(state.projects.filter((p: any) => p.managerId === auth.session.id).map((p: any) => String(p.id)));
     scoped = filterStateByProjectIds(state, ids);
   } else if (role === "quantity_surveyor") {
-    const ids = new Set(state.projects.filter((p: any) => p.id === auth.session.projectId).map((p: any) => p.id));
+    const ids = new Set<string>(state.projects.filter((p: any) => p.id === auth.session.projectId).map((p: any) => String(p.id)));
     scoped = filterStateByProjectIds(state, ids);
   } else if (role !== "administrator") {
-    const ids = new Set(state.projects.filter((p: any) => canAccessProject(auth.session, p.id)).map((p: any) => p.id));
+    const ids = new Set<string>(state.projects.filter((p: any) => canAccessProject(auth.session, p.id)).map((p: any) => String(p.id)));
     scoped = filterStateByProjectIds(state, ids);
   }
   if (projectId !== "all") {
-    const ids = new Set(scoped.projects.filter((p: any) => p.id === projectId).map((p: any) => p.id));
+    const ids = new Set<string>(scoped.projects.filter((p: any) => p.id === projectId).map((p: any) => String(p.id)));
     scoped = filterStateByProjectIds(scoped, ids);
   }
   return scoped;
