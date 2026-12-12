@@ -18,6 +18,10 @@ SENSITIVE_KEY = re.compile(
     re.IGNORECASE,
 )
 SENSITIVE_QUERY_KEY = re.compile(r"token|key|secret|password|otp|code|signature|auth|session|cookie", re.IGNORECASE)
+SENSITIVE_FREEFORM = re.compile(
+    r"(?P<key>(?:password|passwd|pwd|otp|token|secret|api[-_]?key|authorization|cookie|session|access[-_]?token|refresh[-_]?token|client[-_]?secret))\s*=\s*(?P<val>[^\s,;]+)",
+    re.IGNORECASE,
+)
 
 
 def utc_now_iso() -> str:
@@ -62,6 +66,11 @@ def sanitize_url_path(value: str) -> str:
         return f"{path}?{q}" if q else path
     except Exception:
         return path
+
+
+def sanitize_freeform_text(value: str) -> str:
+    text = sanitize_mongo_uri(value) if "mongodb" in value.lower() else value
+    return SENSITIVE_FREEFORM.sub(lambda m: f"{m.group('key')}={REDACTED}", text)
 
 
 def redact_value(value: Any, key_hint: str = "", depth: int = 0) -> Any:
@@ -109,10 +118,15 @@ class JsonFormatter(logging.Formatter):
         if isinstance(meta, dict) and meta:
             entry["meta"] = redact_value(meta)
         if record.exc_info:
-            exc = self.formatException(record.exc_info)
-            entry["error"] = {"type": record.exc_info[0].__name__ if record.exc_info[0] else "Exception", "message": str(record.exc_info[1])}
+            exc_type = record.exc_info[0].__name__ if record.exc_info[0] else "Exception"
+            exc_msg = str(record.exc_info[1]) if record.exc_info[1] is not None else ""
+            entry["error"] = {
+                "type": exc_type,
+                "message": sanitize_freeform_text(str(redact_value(exc_msg, "message"))),
+            }
             if not config.IS_PRODUCTION:
-                entry["error"]["stack"] = exc
+                stack = self.formatException(record.exc_info)
+                entry["error"]["stack"] = sanitize_freeform_text(str(redact_value(stack, "stack")))
         return json.dumps(entry, ensure_ascii=False, default=str)
 
 

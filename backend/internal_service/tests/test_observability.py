@@ -81,6 +81,52 @@ class ObservabilityTests(unittest.TestCase):
         self.assertEqual(entry["meta"]["password"], "[REDACTED]")
         self.assertEqual(entry["meta"]["status"], "retry_scheduled")
 
+    def test_json_formatter_redacts_exception_message_and_stack(self):
+        from internal_service.observability import JsonFormatter
+
+        secret_uri = "mongodb://admin:supersecret@mongo:27017/db"
+        try:
+            try:
+                raise RuntimeError(f"nested token=abc123 uri={secret_uri}")
+            except RuntimeError as inner:
+                raise ValueError(f"top failure api_key=myapikey {secret_uri}") from inner
+        except ValueError:
+            exc_info = sys.exc_info()
+
+        record = logging.LogRecord(
+            name="cpmis.internal.worker",
+            level=logging.ERROR,
+            pathname=__file__,
+            lineno=1,
+            msg="job.failed",
+            args=(),
+            exc_info=exc_info,
+        )
+        record.event = "job.failed"
+        with mock.patch("internal_service.observability.config.IS_PRODUCTION", False):
+            line = JsonFormatter().format(record)
+        entry = json.loads(line)
+        dumped = json.dumps(entry)
+        self.assertNotIn("supersecret", dumped)
+        self.assertNotIn("admin:supersecret", dumped)
+        self.assertNotIn("mongodb://admin:supersecret@", dumped)
+        self.assertNotIn("myapikey", dumped)
+        self.assertNotIn("abc123", dumped)
+        self.assertIn("[REDACTED]", dumped)
+        # stack is included in non-prod but must be redacted
+        self.assertIn("stack", entry["error"])
+        self.assertNotIn("supersecret", entry["error"]["stack"])
+
+        with mock.patch("internal_service.observability.config.IS_PRODUCTION", True):
+            line_prod = JsonFormatter().format(record)
+        entry_prod = json.loads(line_prod)
+        dumped_prod = json.dumps(entry_prod)
+        self.assertNotIn("supersecret", dumped_prod)
+        self.assertNotIn("admin:supersecret", dumped_prod)
+        self.assertNotIn("myapikey", dumped_prod)
+        self.assertNotIn("abc123", dumped_prod)
+        self.assertNotIn("stack", entry_prod["error"])
+
 
 class HealthReadinessTests(unittest.TestCase):
     def _import_main(self):
