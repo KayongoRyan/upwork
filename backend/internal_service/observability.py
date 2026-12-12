@@ -70,9 +70,10 @@ def redact_value(value: Any, key_hint: str = "", depth: int = 0) -> Any:
     if isinstance(value, str):
         if "mongodb" in value.lower() and re.search(r"//[^@/\s]+@", value):
             return sanitize_mongo_uri(value)
-        if key_hint and re.search(r"url|path", key_hint, re.IGNORECASE) and "?" in value:
+        if key_hint and re.search(r"url|path", key_hint, re.IGNORECASE) and ("?" in value or "#" in value):
             return sanitize_url_path(value)
-        return value if len(value) <= 2048 else value[:2048] + "…"
+        out = sanitize_freeform_text(value)
+        return out if len(out) <= 2048 else out[:2048] + "…"
     if isinstance(value, (int, float, bool)):
         return value
     if isinstance(value, dict):
