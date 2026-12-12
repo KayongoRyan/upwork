@@ -145,9 +145,9 @@ Only use `-v` when you intentionally want a clean local reset.
 
 ### Health and readiness
 
-- Express: `GET /api/v1/health` (liveness/readiness signal; returns 503 when MongoDB is unavailable).
-- FastAPI: `GET /health` (process liveness), `GET /ready` (readiness; checks MongoDB + internal job/coordination readiness).
-- Worker: Docker healthcheck uses a heartbeat file (`INTERNAL_WORKER_HEALTH_FILE`) and marks the container unhealthy when heartbeats become stale.
+- Express: `GET /api/v1/health` (process liveness only), `GET /api/v1/health/ready` (readiness; checks MongoDB, returns 503 when unavailable).
+- FastAPI: `GET /health` (process liveness only), `GET /ready` (readiness; checks MongoDB + internal job/coordination readiness, returns 503 when not ready).
+- Worker: Docker healthcheck uses a heartbeat file (`INTERNAL_WORKER_HEALTH_FILE`) and marks the container unhealthy when heartbeats become stale. The worker refreshes this file during active processing (on successful job heartbeats), so long-running jobs stay healthy; a stuck/unresponsive worker that stops heartbeating becomes unhealthy.
 - Health responses do not expose secrets or raw infrastructure credentials.
 
 ### Investigating failures

@@ -229,20 +229,12 @@ def request_log_path(request: Request) -> str:
 
 @app.get("/health")
 async def health() -> dict[str, Any]:
-    # Liveness: process is up and can respond. Does not fail due to Mongo.
-    mongo_ok = False
-    if mongo.client is not None:
-        try:
-            await mongo.client.admin.command("ping")
-            mongo_ok = True
-        except Exception:
-            mongo_ok = False
+    # Liveness: process is running and can respond. No dependency checks.
     return {
         "ok": True,
         "service": config.SERVICE_NAME,
         "version": config.SERVICE_VERSION,
         "status": "alive",
-        "dependencies": {"mongodb": "connected" if mongo_ok else "disconnected"},
     }
 
 

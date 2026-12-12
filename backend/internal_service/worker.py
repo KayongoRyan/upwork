@@ -155,6 +155,8 @@ class WorkerRunner:
         handler = self.registry.get(job_type)
         started = time.perf_counter()
         log_event(log, logging.INFO, "job.started", jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token)
+        # Mark worker active at job start; ongoing liveness is refreshed by hb_loop on successful job heartbeats.
+        self._touch_heartbeat_file()
         if handler is None:
             result = await self.jobs.fail_job(
                 job_id,
@@ -185,6 +187,10 @@ class WorkerRunner:
                         log_event(log, logging.WARNING, "job.heartbeat_rejected", jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token, error=hb.get("error"))
                         stop_hb.set()
                         return
+                    # Reflect actual worker activity: only touch liveness file after a successful
+                    # job heartbeat/lease renewal. This keeps long-running jobs healthy, but a stuck
+                    # handler that prevents heartbeats from succeeding will go stale.
+                    self._touch_heartbeat_file()
                 except Exception:
                     log_event(log, logging.WARNING, "job.heartbeat_error", jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token)
 
