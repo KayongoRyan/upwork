@@ -57,7 +57,71 @@ Then, in the Supabase dashboard, enable the **Email** auth provider and add `{{ 
 
 The app enforces its own 10-minute challenge expiry and 60-second resend throttle. `OTP_DEMO_FALLBACK=true` shows a demo code only in development when delivery fails or is not configured; it is forced off in production. Password reset uses the same email provider and sends a confirmation email after the password changes.
 
-## Run
+## Run with Docker (Compose)
+
+This runs the full local stack as containers (no app redesign): `frontend` (Next.js custom 5-port server), `api` (Express), `internal` (FastAPI), `worker` (Python worker, same image as `internal`), and `mongo` (single-node replica set).
+
+### Prerequisites
+- Docker Desktop / Docker Engine with Docker Compose v2 (`docker compose`)
+- A local `.env.docker` file (do not commit secrets)
+
+### Environment setup
+Create your local Docker env file from the example:
+
+```powershell
+Copy-Item .env.docker.example .env.docker
+```
+
+Edit `.env.docker` as needed. For local Docker, keep `NODE_ENV=development` (default in the example) so production-only startup validation is not accidentally activated. The example uses safe development placeholders (including shared `VERTEXA_API_KEY` / `INTERNAL_SERVICE_KEY`) and Docker service hostnames (`mongo`, `api`, `internal`).
+
+### Build and start
+```bash
+docker compose --env-file .env.docker up --build -d
+```
+
+### Check status and logs
+```bash
+docker compose --env-file .env.docker ps
+docker compose --env-file .env.docker logs -f
+docker compose --env-file .env.docker logs -f api
+```
+
+### Stop (normal shutdown)
+```bash
+docker compose --env-file .env.docker down
+```
+
+**Warning:** do **not** use `docker compose down -v` as a normal shutdown command. `-v` deletes named volumes, including MongoDB data and uploaded files.
+
+### Restart an individual service
+```bash
+docker compose --env-file .env.docker restart api
+docker compose --env-file .env.docker restart worker
+```
+
+### Access the portals (local)
+- Administrator: http://localhost:3000/admin
+- Project manager: http://localhost:3001/pm
+- Site engineer: http://localhost:3002/se
+- Quantity surveyor: http://localhost:3003/qs
+- Vertexa Group: http://localhost:3030
+
+The frontend BFF reaches Express via `CPMIS_API_URL=http://api:4000` on the Docker network. The Express API is published to localhost only for debugging (`127.0.0.1:4000`), MongoDB is bound to localhost only (`127.0.0.1:27017`), and the Python FastAPI internal service is not published to the host.
+
+### Persistent volumes
+- `mongo_data` / `mongo_config`: MongoDB replica-set data/config (persists across container restarts/recreates).
+- `uploads_data`: local document uploads mounted at `/app/data/uploads` (persists across API/frontend container recreation).
+
+### Reset local MongoDB data (destructive)
+This deletes local Docker MongoDB data (all portal DBs and internal DB state) and uploaded-file volume data if you remove volumes.
+
+```bash
+docker compose --env-file .env.docker down -v
+```
+
+Only use `-v` when you intentionally want a clean local reset.
+
+## Run (local Node.js dev)
 
 Start MongoDB first (the repository ships a local database that keeps its files in
 `.mongo-data/`):

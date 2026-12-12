@@ -109,6 +109,7 @@ def get_jobs() -> JobStore:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global coordinator, jobs
+    config.validate_runtime_config()
     db = await mongo.connect()
     coordinator = WorkerCoordinator(
         db,

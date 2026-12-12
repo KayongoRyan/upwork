@@ -1,5 +1,4 @@
-﻿# syntax=docker/dockerfile:1
-
+﻿
 # -----------------------------------------------------------------------------
 # Builder: install Python dependencies
 # -----------------------------------------------------------------------------
@@ -48,3 +47,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
 # Default: FastAPI internal service. Worker uses same image with command override:
 # python -m internal_service.worker
 CMD ["python", "-m", "uvicorn", "internal_service.main:app", "--host", "0.0.0.0", "--port", "4010"]
+

@@ -1,5 +1,4 @@
-﻿# syntax=docker/dockerfile:1
-
+﻿
 # -----------------------------------------------------------------------------
 # Dependencies
 # -----------------------------------------------------------------------------
@@ -50,3 +49,4 @@ EXPOSE 3000 3001 3002 3003 3030
 
 # Preserve the custom server.js startup architecture (5 portal ports).
 CMD ["node", "server.js"]
+
