@@ -24,31 +24,44 @@ class ObservabilityTests(unittest.TestCase):
         self.assertIsNone(normalize_request_id("x" * 129))
         self.assertIsNone(normalize_request_id(None))
 
-    def test_sanitize_url_path_redacts_sensitive_query_params(self):
+    def test_sanitize_url_path_drops_query_string_by_default(self):
         from internal_service.observability import sanitize_url_path
 
         self.assertEqual(
             sanitize_url_path("/jobs?token=abc&status=queued&access_token=x"),
-            "/jobs?token=%5BREDACTED%5D&status=queued&access_token=%5BREDACTED%5D",
+            "/jobs",
         )
 
-    def test_redact_value_redacts_secrets_and_mongo_uri(self):
+    def test_redact_value_redacts_secrets_pii_and_mongo_uri(self):
         from internal_service.observability import redact_value
 
         redacted = redact_value({
             "password": "pw",
             "apiKey": "k",
-            "nested": {"otp": "123456", "safe": "ok"},
+            "nested": {
+                "otp": "123456",
+                "safe": "ok",
+                "email": "a@b.com",
+                "phone": "+250700000000",
+                "resetCode": "1234",
+                "verificationCode": "9999",
+                "credential": "cred",
+            },
             "mongodbUri": "mongodb://user:secret@mongo:27017/db",
             "path": "/x?session=abc&id=1",
         })
         self.assertEqual(redacted["password"], "[REDACTED]")
         self.assertEqual(redacted["apiKey"], "[REDACTED]")
         self.assertEqual(redacted["nested"]["otp"], "[REDACTED]")
+        self.assertEqual(redacted["nested"]["email"], "[REDACTED]")
+        self.assertEqual(redacted["nested"]["phone"], "[REDACTED]")
+        self.assertEqual(redacted["nested"]["resetCode"], "[REDACTED]")
+        self.assertEqual(redacted["nested"]["verificationCode"], "[REDACTED]")
+        self.assertEqual(redacted["nested"]["credential"], "[REDACTED]")
         self.assertEqual(redacted["nested"]["safe"], "ok")
         self.assertNotIn("user:secret", str(redacted["mongodbUri"]))
-        self.assertIn("id=1", str(redacted["path"]))
-        self.assertIn("session=%5BREDACTED%5D", str(redacted["path"]))
+        # query strings dropped by default
+        self.assertEqual(redacted["path"], "/x")
 
     def test_json_formatter_emits_required_fields(self):
         from internal_service.observability import JsonFormatter

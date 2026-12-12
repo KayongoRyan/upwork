@@ -1,8 +1,8 @@
-import cors from "cors";
+﻿import cors from "cors";
 import express from "express";
 import { config, assertProductionConfig } from "./config.js";
 import { closeDb, connectDb, mongoStartupHelp } from "./db.js";
-import { requestContext } from "./middleware/requestContext.js";
+import { requestContext, sanitizeRequestPath } from "./middleware/requestContext.js";
 import { requireDb } from "./middleware/requireDb.js";
 import { cpmisRouter } from "./routes/cpmis.ts";
 import { cpmisRemainingRouter } from "./routes/cpmis-remaining.ts";
@@ -118,7 +118,7 @@ app.use((req, res) => {
 app.use((error, req, res, next) => {
   void next;
   if (res.headersSent) {
-    logger.error("http.error.after_headers_sent", error, { requestId: req.requestId, method: req.method, path: req.originalUrl });
+    logger.error("http.error.after_headers_sent", error, { requestId: req.requestId, method: req.method, path: sanitizeRequestPath(req.path || req.originalUrl) });
     return;
   }
 
@@ -128,19 +128,19 @@ app.use((error, req, res, next) => {
   const isBadJson = error?.type === "entity.parse.failed" || (error instanceof SyntaxError && error && typeof error === "object" && "body" in error);
 
   if (isPersistence) {
-    logger.warn("http.persistence_unavailable", { requestId: req.requestId, method: req.method, path: req.originalUrl });
+    logger.warn("http.persistence_unavailable", { requestId: req.requestId, method: req.method, path: sanitizeRequestPath(req.path || req.originalUrl) });
     return res.status(503).json({ ok: false, error: "persistence-failed", message: "The database is temporarily unavailable. Try again.", requestId: req.requestId, apiVersion: config.apiVersion });
   }
   if (isPayloadTooLarge) {
-    logger.warn("http.payload_too_large", { requestId: req.requestId, method: req.method, path: req.originalUrl });
+    logger.warn("http.payload_too_large", { requestId: req.requestId, method: req.method, path: sanitizeRequestPath(req.path || req.originalUrl) });
     return res.status(413).json({ ok: false, error: "payload-too-large", message: "The request payload is too large.", requestId: req.requestId, apiVersion: config.apiVersion });
   }
   if (isBadJson) {
-    logger.warn("http.invalid_json", { requestId: req.requestId, method: req.method, path: req.originalUrl });
+    logger.warn("http.invalid_json", { requestId: req.requestId, method: req.method, path: sanitizeRequestPath(req.path || req.originalUrl) });
     return res.status(400).json({ ok: false, error: "invalid-json", message: "The request body could not be parsed as valid JSON.", requestId: req.requestId, apiVersion: config.apiVersion });
   }
   if (status >= 400 && status < 500) {
-    logger.warn("http.client_error", { requestId: req.requestId, method: req.method, path: req.originalUrl, status, error: error?.message });
+    logger.warn("http.client_error", { requestId: req.requestId, method: req.method, path: sanitizeRequestPath(req.path || req.originalUrl), status, error: error?.message });
     return res.status(status).json({
       ok: false,
       error: typeof error?.code === "string" ? error.code : "bad-request",
@@ -150,7 +150,7 @@ app.use((error, req, res, next) => {
     });
   }
 
-  logger.error("http.unhandled_error", error, { requestId: req.requestId, method: req.method, path: req.originalUrl, status: status || 500 });
+  logger.error("http.unhandled_error", error, { requestId: req.requestId, method: req.method, path: sanitizeRequestPath(req.path || req.originalUrl), status: status || 500 });
   res.status(500).json({
     ok: false,
     error: "server_error",

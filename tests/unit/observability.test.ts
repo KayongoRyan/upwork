@@ -9,18 +9,18 @@ describe("observability redaction", () => {
     );
   });
 
-  it("redacts sensitive query params but preserves safe ones", () => {
+  it("drops query strings by default when sanitizing URLs/paths", () => {
     expect(sanitizeUrl("/api/v1/cpmis/auth/reset-password?token=abc123&email=a%40b.com")).toBe(
-      "/api/v1/cpmis/auth/reset-password?token=%5BREDACTED%5D&email=a%40b.com"
+      "/api/v1/cpmis/auth/reset-password"
     );
   });
 
-  it("redacts secret fields in structured metadata", () => {
+  it("redacts secret and PII fields in structured metadata", () => {
     const redacted = redactValue({
       password: "p@ss",
       authorization: "Bearer abc",
       cookie: "sid=123",
-      nested: { otp: "123456", ok: true },
+      nested: { otp: "123456", ok: true, email: "a@b.com", phone: "+250700000000", resetCode: "1234", verificationCode: "9999", credential: "cred" },
       url: "/x?access_token=tok&projectId=123",
       mongo: "mongodb://u:p@host:27017/app",
     }) as Record<string, any>;
@@ -29,9 +29,14 @@ describe("observability redaction", () => {
     expect(redacted.authorization).toBe("[REDACTED]");
     expect(redacted.cookie).toBe("[REDACTED]");
     expect(redacted.nested.otp).toBe("[REDACTED]");
+    expect(redacted.nested.email).toBe("[REDACTED]");
+    expect(redacted.nested.phone).toBe("[REDACTED]");
+    expect(redacted.nested.resetCode).toBe("[REDACTED]");
+    expect(redacted.nested.verificationCode).toBe("[REDACTED]");
+    expect(redacted.nested.credential).toBe("[REDACTED]");
     expect(redacted.nested.ok).toBe(true);
-    expect(String(redacted.url)).toContain("access_token=%5BREDACTED%5D");
-    expect(String(redacted.url)).toContain("projectId=123");
+    // query strings are dropped by default
+    expect(String(redacted.url)).toBe("/x");
     expect(String(redacted.mongo)).not.toContain("u:p@");
   });
 });
@@ -46,8 +51,8 @@ describe("request context", () => {
     expect(normalizeRequestId("x".repeat(129))).toBeNull();
   });
 
-  it("sanitizes request paths for logging", () => {
-    expect(sanitizeRequestPath("/api/test?token=secret&projectId=all")).toBe("/api/test?token=%5BREDACTED%5D&projectId=all");
+  it("drops query strings from request paths by default", () => {
+    expect(sanitizeRequestPath("/api/test?token=secret&projectId=all")).toBe("/api/test");
   });
 });
 
@@ -84,7 +89,7 @@ describe("structured logger", () => {
     expect(entry.durationMs).toBe(12);
     expect(typeof entry.ts).toBe("string");
     expect(entry.meta.authorization).toBe("[REDACTED]");
-    expect(entry.meta.path).toContain("token=%5BREDACTED%5D");
-    expect(entry.meta.path).toContain("ok=1");
+    // query strings are dropped by default (no token leakage)
+    expect(entry.meta.path).toBe("/api/x");
   });
 });
