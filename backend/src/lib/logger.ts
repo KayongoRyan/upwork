@@ -4,8 +4,9 @@ type LogMeta = Record<string, unknown>;
 
 const SERVICE_NAME = "cpmis-api";
 const REDACTED = "[REDACTED]";
-const SENSITIVE_KEY = /(^|_)(password|passwd|pwd|otp|code|token|secret|api[-_]?key|authorization|cookie|set-cookie|session|csrf|access[-_]?token|refresh[-_]?token|client[-_]?secret|database[-_]?url|mongo(?:db)?[-_]?uri|connection[-_]?string)$/i;
-const SENSITIVE_QUERY_KEY = /token|key|secret|password|otp|code|signature|auth|session|cookie/i;
+const SENSITIVE_KEY = /(^|_)(password|passwd|pwd|otp|code|token|secret|api[-_]?key|authorization|cookie|set-cookie|session|csrf|access[-_]?token|refresh[-_]?token|client[-_]?secret|database[-_]?url|mongo(?:db)?[-_]?uri|connection[-_]?string|credential|credentials|email|phone|phone[-_]?number|mobile|reset[-_]?code|verification[-_]?code|one[-_]?time[-_]?code)$/i;
+const SENSITIVE_QUERY_KEY = /token|key|secret|password|otp|code|signature|auth|session|cookie|credential|email|phone|mobile|reset|verification/i;
+const SENSITIVE_FREEFORM = /(\b(?:password|passwd|pwd|otp|token|secret|api[-_]?key|authorization|cookie|session|access[-_]?token|refresh[-_]?token|client[-_]?secret|credential|email|phone|mobile|reset[-_]?code|verification[-_]?code|one[-_]?time[-_]?code)\b\s*[:=]\s*)([^\s,;]+)/gi;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -30,36 +31,34 @@ export function sanitizeMongoUri(value: string): string {
 }
 
 export function sanitizeUrl(value: string): string {
+  // Default-safe: drop query string and fragment to avoid leaking secrets/PII in logs.
   try {
     const url = new URL(value, "http://local.invalid");
-    for (const [key] of url.searchParams.entries()) {
-      if (SENSITIVE_QUERY_KEY.test(key)) url.searchParams.set(key, REDACTED);
-    }
-    const sanitized = `${url.pathname}${url.search}${url.hash}`;
+    const sanitized = url.pathname;
     return value.startsWith("http://") || value.startsWith("https://") ? `${url.origin}${sanitized}` : sanitized;
   } catch {
-    const [path, query = ""] = value.split("?");
-    if (!query) return value;
-    const params = new URLSearchParams(query);
-    for (const [key] of params.entries()) {
-      if (SENSITIVE_QUERY_KEY.test(key)) params.set(key, REDACTED);
-    }
-    const q = params.toString();
-    return q ? `${path}?${q}` : path;
+    return value.split("?")[0].split("#")[0];
   }
+}
+
+export function sanitizeFreeformText(value: string): string {
+  const scrubbed = /mongodb(\+srv)?:\/\//i.test(value) ? sanitizeMongoUri(value) : value;
+  return scrubbed.replace(SENSITIVE_FREEFORM, (_m, key) => `${key}${REDACTED}`);
 }
 
 export function redactValue(value: unknown, keyHint = "", depth = 0): unknown {
   if (value == null) return value;
   if (keyHint && SENSITIVE_KEY.test(keyHint)) return REDACTED;
   if (typeof value === "string") {
-    if (/mongodb(\+srv)?:\/\//i.test(value) && /\/\/[^@/\s]+@/.test(value)) {
-      return sanitizeMongoUri(value);
+    let out = value;
+    if (/mongodb(\+srv)?:\/\//i.test(out) && /\/\/[^@/\s]+@/.test(out)) {
+      out = sanitizeMongoUri(out);
     }
-    if (keyHint && /url|path/i.test(keyHint) && value.includes("?")) {
-      return sanitizeUrl(value);
+    if (keyHint && /url|path/i.test(keyHint) && (out.includes("?") || out.includes("#"))) {
+      out = sanitizeUrl(out);
     }
-    return value.length > 2048 ? `${value.slice(0, 2048)}…` : value;
+    out = sanitizeFreeformText(out);
+    return out.length > 2048 ? `${out.slice(0, 2048)}…` : out;
   }
   if (typeof value === "number" || typeof value === "boolean") return value;
   if (value instanceof Error) return serializeError(value);

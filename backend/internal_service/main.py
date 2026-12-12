@@ -170,7 +170,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
     rid = getattr(request.state, "request_id", None)
-    log_event(logger, logging.ERROR, "http.unhandled_error", requestId=rid, method=request.method, path=sanitize_url_path(str(request.url.path)), errorType=exc.__class__.__name__)
+    log_event(logger, logging.ERROR, "http.unhandled_error", requestId=rid, method=request.method, path=request_log_path(request), errorType=exc.__class__.__name__)
     return JSONResponse(
         status_code=500,
         content={"ok": False, "error": "internal-server-error", "requestId": rid},
@@ -193,7 +193,7 @@ async def request_context_middleware(request: Request, call_next):
             "http.request.error",
             requestId=request_id,
             method=request.method,
-            path=sanitize_url_path(str(request.url.path) + (("?" + request.url.query) if request.url.query else "")),
+            path=request_log_path(request),
             durationMs=duration_ms,
         )
         raise
@@ -205,7 +205,7 @@ async def request_context_middleware(request: Request, call_next):
         "http.request",
         requestId=request_id,
         method=request.method,
-        path=sanitize_url_path(str(request.url.path) + (("?" + request.url.query) if request.url.query else "")),
+        path=request_log_path(request),
         status=response.status_code,
         durationMs=duration_ms,
     )
@@ -214,6 +214,15 @@ async def request_context_middleware(request: Request, call_next):
 
 def request_id(request: Request) -> str:
     return getattr(request.state, "request_id", None) or new_request_id()
+
+
+def request_log_path(request: Request) -> str:
+    route = request.scope.get("route")
+    template = getattr(route, "path_format", None) or getattr(route, "path", None)
+    if isinstance(template, str) and template:
+        root = request.scope.get("root_path") or ""
+        return sanitize_url_path(f"{root}{template}")
+    return sanitize_url_path(request.url.path)
 
 
 # --- Health / readiness ---

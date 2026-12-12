@@ -14,12 +14,12 @@ REDACTED = "[REDACTED]"
 REQUEST_ID_MAX = 128
 REQUEST_ID_SAFE = re.compile(r"^[A-Za-z0-9._:-]+$")
 SENSITIVE_KEY = re.compile(
-    r"(^|_)(password|passwd|pwd|otp|code|token|secret|api[-_]?key|authorization|cookie|set-cookie|session|csrf|access[-_]?token|refresh[-_]?token|client[-_]?secret|database[-_]?url|mongo(?:db)?[-_]?uri|connection[-_]?string)$",
+    r"(^|_)(password|passwd|pwd|otp|code|token|secret|api[-_]?key|authorization|cookie|set-cookie|session|csrf|access[-_]?token|refresh[-_]?token|client[-_]?secret|database[-_]?url|mongo(?:db)?[-_]?uri|connection[-_]?string|credential|credentials|email|phone|phone[-_]?number|mobile|reset[-_]?code|verification[-_]?code|one[-_]?time[-_]?code)$",
     re.IGNORECASE,
 )
-SENSITIVE_QUERY_KEY = re.compile(r"token|key|secret|password|otp|code|signature|auth|session|cookie", re.IGNORECASE)
+SENSITIVE_QUERY_KEY = re.compile(r"token|key|secret|password|otp|code|signature|auth|session|cookie|credential|email|phone|mobile|reset|verification", re.IGNORECASE)
 SENSITIVE_FREEFORM = re.compile(
-    r"(?P<key>(?:password|passwd|pwd|otp|token|secret|api[-_]?key|authorization|cookie|session|access[-_]?token|refresh[-_]?token|client[-_]?secret))\s*=\s*(?P<val>[^\s,;]+)",
+    r"(?P<key>(?:password|passwd|pwd|otp|token|secret|api[-_]?key|authorization|cookie|session|access[-_]?token|refresh[-_]?token|client[-_]?secret|credential|email|phone|phone[-_]?number|mobile|reset[-_]?code|verification[-_]?code|one[-_]?time[-_]?code))\s*[:=]\s*(?P<val>[^\s,;]+)",
     re.IGNORECASE,
 )
 
@@ -52,20 +52,9 @@ def sanitize_mongo_uri(value: str) -> str:
 
 
 def sanitize_url_path(value: str) -> str:
+    # Default-safe: drop query string and fragment to avoid leaking secrets/PII.
     raw = value or "/"
-    if "?" not in raw:
-        return raw
-    path, query = raw.split("?", 1)
-    try:
-        from urllib.parse import parse_qsl, urlencode
-
-        pairs = []
-        for k, v in parse_qsl(query, keep_blank_values=True):
-            pairs.append((k, REDACTED if SENSITIVE_QUERY_KEY.search(k) else v))
-        q = urlencode(pairs)
-        return f"{path}?{q}" if q else path
-    except Exception:
-        return path
+    return raw.split("?", 1)[0].split("#", 1)[0]
 
 
 def sanitize_freeform_text(value: str) -> str:

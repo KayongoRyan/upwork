@@ -17,6 +17,17 @@ export function sanitizeRequestPath(value) {
   return sanitizeUrl(raw);
 }
 
+function requestRouteTemplate(req) {
+  const routePath = req?.route?.path;
+  if (typeof routePath === "string" && routePath.length > 0) {
+    const base = typeof req.baseUrl === "string" ? req.baseUrl : "";
+    return sanitizeRequestPath(`${base}${routePath}` || "/");
+  }
+  // Fallback: path only (no query string), never raw originalUrl query.
+  const pathOnly = typeof req?.path === "string" && req.path ? req.path : sanitizeRequestPath(req?.originalUrl || req?.url || "/");
+  return sanitizeRequestPath(pathOnly);
+}
+
 /** Attach a request id and emit a structured access log line on completion. */
 export function requestContext(req, res, next) {
   const requestId = normalizeRequestId(req.get("x-request-id")) || randomUUID();
@@ -33,11 +44,9 @@ export function requestContext(req, res, next) {
       event,
       requestId,
       method: req.method,
-      path: sanitizeRequestPath(req.originalUrl || req.url),
+      path: requestRouteTemplate(req),
       status: res.statusCode,
       durationMs: Date.now() - started,
-      ip: req.ip,
-      userAgent: req.get("user-agent")?.slice(0, 256),
     });
   };
 
