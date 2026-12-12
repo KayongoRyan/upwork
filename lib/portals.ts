@@ -23,6 +23,29 @@ declare global {
   var __cpmisPorts: Partial<BoundPorts> | undefined;
 }
 
+function validPort(value: string | null) {
+  if (!value) return null;
+  const first = value.split(",")[0]?.trim() ?? "";
+  if (!/^\d+$/.test(first)) return null;
+  const port = Number(first);
+  return Number.isInteger(port) && port > 0 && port < 65536 ? port : null;
+}
+
+export function requestPortFromHeaders(headers: Pick<Headers, "get">) {
+  const localPort = validPort(headers.get("x-cpmis-local-port"));
+  if (localPort !== null) return localPort;
+
+  for (const host of [headers.get("x-forwarded-host"), headers.get("host")]) {
+    const match = host?.split(",")[0]?.trim().match(/:(\d+)$/);
+    if (match) {
+      const port = validPort(match[1]);
+      if (port !== null) return port;
+    }
+  }
+
+  return validPort(headers.get("x-forwarded-port"));
+}
+
 let clientPorts: Partial<BoundPorts> = {};
 
 /** Called from the root layout so client links use the ports the server actually bound. */

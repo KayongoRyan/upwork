@@ -8,11 +8,20 @@ def env(name: str, default: str) -> str:
     return value if value is not None and value != "" else default
 
 
+NODE_ENV = env("NODE_ENV", "development")
+IS_PRODUCTION = NODE_ENV == "production"
 SERVICE_NAME = env("INTERNAL_SERVICE_NAME", "cpmis-internal")
 SERVICE_VERSION = env("INTERNAL_SERVICE_VERSION", "0.1.0")
 HOST = env("INTERNAL_SERVICE_HOST", "127.0.0.1")
 PORT = int(env("INTERNAL_SERVICE_PORT", "4010"))
 INTERNAL_SERVICE_KEY = env("INTERNAL_SERVICE_KEY", "")
+
+
+def validate_runtime_config() -> None:
+    if IS_PRODUCTION and not INTERNAL_SERVICE_KEY:
+        raise RuntimeError(
+            "INTERNAL_SERVICE_KEY is required when NODE_ENV=production for the internal service"
+        )
 WORKER_HEARTBEAT_TTL_SECONDS = int(env("WORKER_HEARTBEAT_TTL_SECONDS", "30"))
 LOCK_TTL_SECONDS = int(env("COORDINATION_LOCK_TTL_SECONDS", "60"))
 JOB_DEFAULT_MAX_ATTEMPTS = int(env("JOB_DEFAULT_MAX_ATTEMPTS", "3"))

@@ -7,7 +7,7 @@ import { PortalPortsProvider } from "@/components/portal-ports";
 import { SearchQueryProvider } from "@/components/search/search-query";
 import { AdminProvider } from "@/lib/data/admin-store";
 import { getSessionUser } from "@/lib/server/auth";
-import { portalByPort, readBoundPorts, type CpmisPortalId } from "@/lib/portals";
+import { portalByPort, readBoundPorts, requestPortFromHeaders, type CpmisPortalId } from "@/lib/portals";
 import { readState, scopeStateForSession } from "@/lib/server/portal-store";
 import { filterVertexaNotificationsForSession, listVertexaNotifications } from "@/lib/server/vertexa-api";
 import type { AdminState } from "@/types";
@@ -32,9 +32,8 @@ export const metadata: Metadata = {
 };
 
 function requestPortal(headers: Headers): CpmisPortalId {
-  const host = headers.get("x-forwarded-host") ?? headers.get("host") ?? "";
-  const match = host.match(/:(\d+)$/);
-  const port = match ? Number(match[1]) : headers.get("x-forwarded-proto") === "https" ? 443 : 80;
+  const port =
+    requestPortFromHeaders(headers) ?? (headers.get("x-forwarded-proto") === "https" ? 443 : 80);
   const portal = portalByPort(port);
   // The public site shares this layout but has no portal workspace of its own.
   return portal && portal.id !== "vertexa" ? portal.id : "administrator";

@@ -2,14 +2,10 @@
  * Idempotent MongoDB replica-set init for Docker Compose.
  * Usage: mongosh --host mongo:27017 --file /docker/mongo/init-replica.mjs
  */
-const replicaSetName = process.env.MONGO_REPLICA_SET || "rs0";
+const replicaSetName = process.env.MONGO_REPLICA_SET || "cpmis-rs";
 const host = process.env.MONGO_REPLICA_HOST || "mongo:27017";
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function waitForMongo() {
+function waitForMongo() {
   for (let i = 0; i < 60; i++) {
     try {
       const res = db.adminCommand({ ping: 1 });
@@ -17,12 +13,12 @@ async function waitForMongo() {
     } catch (_e) {
       // retry
     }
-    await sleep(2000);
+    sleep(2000);
   }
   throw new Error("MongoDB did not become reachable in time");
 }
 
-await waitForMongo();
+waitForMongo();
 
 try {
   const status = rs.status();
@@ -51,7 +47,7 @@ for (let i = 0; i < 60; i++) {
   } catch (_e) {
     // retry
   }
-  await sleep(2000);
+  sleep(2000);
 }
 
 throw new Error("Replica set did not elect a primary in time");

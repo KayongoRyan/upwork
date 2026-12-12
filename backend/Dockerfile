@@ -1,5 +1,4 @@
-﻿# syntax=docker/dockerfile:1
-
+﻿
 # -----------------------------------------------------------------------------
 # Dependencies (production) - installed at repo root (shared imports)
 # -----------------------------------------------------------------------------
@@ -29,9 +28,13 @@ COPY --chown=appuser:nodejs lib ./lib
 COPY --chown=appuser:nodejs types ./types
 COPY --chown=appuser:nodejs tsconfig.json ./tsconfig.json
 
+# Persistent local upload storage (mounted as a volume in Compose)
+RUN mkdir -p /app/data/uploads && chown -R appuser:nodejs /app/data/uploads
+
 USER appuser
 
 EXPOSE 4000
 
 # Express binds 0.0.0.0 by default when no host is provided.
 CMD ["node_modules/.bin/tsx", "backend/src/index.js"]
+

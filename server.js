@@ -1,4 +1,4 @@
-const { createServer } = require("node:http");
+﻿const { createServer } = require("node:http");
 const { parse } = require("node:url");
 
 const dev = process.argv.includes("--dev");
@@ -30,7 +30,10 @@ const bindHost = process.env.CPMIS_BIND_HOST?.trim() || process.env.BIND_HOST?.t
 const step = 10;
 const attempts = 50;
 const servers = new Set();
-const app = next({ dev, hostname, turbopack: dev });
+// Next's hostname option is used for URL generation/internal behavior; binding is
+// controlled by server.listen() below. Do not pass a wildcard bind address here.
+const nextHostname = hostname === "0.0.0.0" || hostname === "::" ? "localhost" : hostname;
+const app = next({ dev, hostname: nextHostname, turbopack: dev });
 const handle = app.getRequestHandler();
 
 app.prepare().then(() => {
@@ -70,12 +73,15 @@ async function shutdown(signal = "signal") {
   process.exit(0);
 }
 
+process.on("unhandledRejection", (err) => console.error("[server] unhandledRejection", err?.message, err?.stack));
+process.on("uncaughtException", (err) => console.error("[server] uncaughtException", err?.message, err?.stack));
 process.on("SIGINT", () => void shutdown("SIGINT"));
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
 function createPortalServer(upgrade) {
   const server = createServer((req, res) => {
     req.headers["x-cpmis-ports"] = JSON.stringify(global.__cpmisPorts ?? {});
+    req.headers["x-cpmis-local-port"] = String(req.socket.localPort);
     // A refresh aborts the in-flight page. Drop that request so the socket is
     // not left in CLOSE_WAIT. req "close" is the wrong signal: it also fires
     // when a GET has been read, which is before the response is written, and
@@ -83,7 +89,22 @@ function createPortalServer(upgrade) {
     res.on("close", () => {
       if (!res.writableFinished) req.destroy();
     });
-    handle(req, res, parse(req.url, true));
+    Promise.resolve(handle(req, res, parse(req.url, true))).catch((error) => {
+      console.error("[server] request handler error", {
+        method: req.method,
+        url: req.url,
+        host: req.headers.host,
+        message: error?.message,
+        stack: error?.stack,
+      });
+      if (!res.headersSent && !res.writableEnded) {
+        res.statusCode = 500;
+        res.setHeader("content-type", "text/plain; charset=utf-8");
+        res.end("Internal Server Error");
+      } else {
+        try { res.destroy(); } catch {}
+      }
+    });
   });
   server.keepAliveTimeout = 8_000;
   server.headersTimeout = 20_000;
@@ -143,13 +164,17 @@ function bindPortal(portal, upgrade, attempt) {
     }
     console.error(error);
   });
-  v4.listen(port, loopbackHost, () => {
-    announce(portal, port);
-    if (loopbackHost !== "127.0.0.1" && loopbackHost !== "localhost") return;
-    const v6 = createPortalServer(upgrade);
-    v6.once("error", (error) => {
-      console.warn(`${portal.label}  IPv6 ${port} unavailable (${error.code})`);
-    });
-    v6.listen(port, "::1");
+  v4.listen(port, loopbackHost, () => announce(portal, port));
+
+  const v6 = createPortalServer(upgrade);
+  v6.on("error", (error) => {
+    if (error.code === "EADDRINUSE" || error.code === "EAFNOSUPPORT" || error.code === "EADDRNOTAVAIL") return;
+    console.error(error);
   });
+  v6.listen(port, "::1");
 }
+
+
+
+
+

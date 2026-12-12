@@ -1,12 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { portalByPort, portalForPath } from "@/lib/portals";
-
-function requestPort(request: NextRequest) {
-  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host") ?? "";
-  const match = host.match(/:(\d+)$/);
-  if (match) return Number(match[1]);
-  return request.nextUrl.protocol === "https:" ? 443 : 80;
-}
+import { portalByPort, portalForPath, requestPortFromHeaders } from "@/lib/portals";
 
 function redirect(location: string, fromPort: number) {
   const target = new URL(location);
@@ -44,7 +37,8 @@ function forward(request: NextRequest) {
 
 export function proxy(request: NextRequest) {
   rememberPorts(request);
-  const port = requestPort(request);
+  const port =
+    requestPortFromHeaders(request.headers) ?? (request.nextUrl.protocol === "https:" ? 443 : 80);
   const here = portalByPort(port);
   if (!here) return forward(request);
 
