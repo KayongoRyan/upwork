@@ -1,16 +1,24 @@
 from __future__ import annotations
 
 import hmac
+import logging
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import config
 from .coordinator import WorkerCoordinator
 from .db import mongo
 from .jobs import JobStore
+from .observability import configure_json_logging, log_event, new_request_id, normalize_request_id, sanitize_url_path
+
+configure_json_logging(config.SERVICE_NAME)
+logger = logging.getLogger("cpmis.internal.api")
 
 
 class RegisterWorkerRequest(BaseModel):
@@ -120,59 +128,180 @@ async def lifespan(_app: FastAPI):
         db,
         default_max_attempts=config.JOB_DEFAULT_MAX_ATTEMPTS,
         default_retry_delay_seconds=config.JOB_DEFAULT_RETRY_DELAY_SECONDS,
-        claim_lease_seconds=config.JOB_CLAIM_LEASE_SECONDS,
+        default_lease_seconds=config.JOB_CLAIM_LEASE_SECONDS,
+        default_execution_timeout_seconds=config.JOB_EXECUTION_TIMEOUT_SECONDS,
     )
-    try:
-        yield
-    finally:
-        await mongo.close()
-        coordinator = None
-        jobs = None
+    log_event(logger, logging.INFO, "internal.startup", db=config.MONGODB_DB)
+    yield
+    await mongo.close()
+    log_event(logger, logging.INFO, "internal.shutdown")
 
 
 app = FastAPI(
     title="CPMIS Internal Service",
     version=config.SERVICE_VERSION,
-    description="Internal service for health checks, worker coordination, and job processing contracts.",
+    docs_url="/docs",
+    redoc_url="/redoc",
     lifespan=lifespan,
 )
 
 
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    rid = getattr(request.state, "request_id", None)
+    detail = exc.detail
+    if isinstance(detail, dict):
+        payload = {**detail, "requestId": detail.get("requestId") or rid}
+    else:
+        payload = {"ok": False, "error": detail, "requestId": rid}
+    return JSONResponse(status_code=exc.status_code, content=payload, headers={"X-Request-Id": rid} if rid else None)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    rid = getattr(request.state, "request_id", None)
+    return JSONResponse(
+        status_code=422,
+        content={"ok": False, "error": "validation-error", "requestId": rid},
+        headers={"X-Request-Id": rid} if rid else None,
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    rid = getattr(request.state, "request_id", None)
+    log_event(logger, logging.ERROR, "http.unhandled_error", requestId=rid, method=request.method, path=sanitize_url_path(str(request.url.path)), errorType=exc.__class__.__name__)
+    return JSONResponse(
+        status_code=500,
+        content={"ok": False, "error": "internal-server-error", "requestId": rid},
+        headers={"X-Request-Id": rid} if rid else None,
+    )
+
+
+@app.middleware("http")
+async def request_context_middleware(request: Request, call_next):
+    request_id = normalize_request_id(request.headers.get("x-request-id")) or new_request_id()
+    request.state.request_id = request_id
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        log_event(
+            logger,
+            logging.ERROR,
+            "http.request.error",
+            requestId=request_id,
+            method=request.method,
+            path=sanitize_url_path(str(request.url.path) + (("?" + request.url.query) if request.url.query else "")),
+            durationMs=duration_ms,
+        )
+        raise
+    duration_ms = round((time.perf_counter() - started) * 1000, 2)
+    response.headers["X-Request-Id"] = request_id
+    log_event(
+        logger,
+        logging.INFO,
+        "http.request",
+        requestId=request_id,
+        method=request.method,
+        path=sanitize_url_path(str(request.url.path) + (("?" + request.url.query) if request.url.query else "")),
+        status=response.status_code,
+        durationMs=duration_ms,
+    )
+    return response
+
+
+def request_id(request: Request) -> str:
+    return getattr(request.state, "request_id", None) or new_request_id()
+
+
+# --- Health / readiness ---
+
 @app.get("/health")
 async def health() -> dict[str, Any]:
+    # Liveness: process is up and can respond. Does not fail due to Mongo.
+    mongo_ok = False
+    if mongo.client is not None:
+        try:
+            await mongo.client.admin.command("ping")
+            mongo_ok = True
+        except Exception:
+            mongo_ok = False
     return {
         "ok": True,
         "service": config.SERVICE_NAME,
         "version": config.SERVICE_VERSION,
-        "status": "healthy",
+        "status": "alive",
+        "dependencies": {"mongodb": "connected" if mongo_ok else "disconnected"},
     }
 
 
 @app.get("/ready")
-async def ready(_: None = Depends(require_internal_key)) -> dict[str, Any]:
+async def ready(response: Response) -> dict[str, Any]:
+    mongo_ok = False
+    worker_count = 0
+    online_workers = 0
+    if mongo.client is not None:
+        try:
+            await mongo.client.admin.command("ping")
+            mongo_ok = True
+            if coordinator is not None:
+                workers = await coordinator.list_workers()
+                worker_count = len(workers)
+                online_workers = sum(1 for w in workers if w.get("status") == "online")
+        except Exception:
+            mongo_ok = False
+    ready_ok = mongo_ok and coordinator is not None and jobs is not None
+    if not ready_ok:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return {
-        "ok": True,
+        "ok": ready_ok,
         "service": config.SERVICE_NAME,
-        "version": config.SERVICE_VERSION,
-        "status": "ready",
-        "coordination": await get_coordinator().status(),
+        "status": "ready" if ready_ok else "not-ready",
+        "dependencies": {
+            "mongodb": "connected" if mongo_ok else "disconnected",
+            "coordinator": "ready" if coordinator is not None else "not-ready",
+            "jobs": "ready" if jobs is not None else "not-ready",
+        },
+        "workers": {"registered": worker_count, "online": online_workers},
     }
 
 
 @app.get("/coordination/status")
 async def coordination_status(_: None = Depends(require_internal_key)) -> dict[str, Any]:
-    return {"ok": True, "coordination": await get_coordinator().status()}
+    c = get_coordinator()
+    return {"ok": True, "status": await c.status()}
 
 
-@app.post("/workers/register", status_code=status.HTTP_201_CREATED)
+# --- Worker registration / heartbeat ---
+
+@app.post("/workers/register")
 async def register_worker(payload: RegisterWorkerRequest, _: None = Depends(require_internal_key)) -> dict[str, Any]:
-    worker = await get_coordinator().register_worker(
+    result = await get_coordinator().register_worker(
         name=payload.name,
         capabilities=payload.capabilities,
         metadata=payload.metadata,
         worker_id=payload.workerId,
     )
-    return {"ok": True, "worker": worker}
+    log_event(logger, logging.INFO, "worker.registered", workerId=result.get("workerId"), workerName=payload.name)
+    return {"ok": True, "worker": result}
+
+
+@app.post("/workers/{worker_id}/heartbeat")
+async def heartbeat_worker(worker_id: str, payload: HeartbeatRequest, response: Response, _: None = Depends(require_internal_key)) -> dict[str, Any]:
+    result = await get_coordinator().heartbeat(worker_id=worker_id, metadata=payload.metadata)
+    if not result.get("ok"):
+        response.status_code = status.HTTP_404_NOT_FOUND
+        return result
+    return {"ok": True, "worker": result["worker"]}
+
+
+@app.post("/workers/{worker_id}/deregister")
+async def deregister_worker(worker_id: str, _: None = Depends(require_internal_key)) -> dict[str, Any]:
+    result = await get_coordinator().deregister(worker_id)
+    log_event(logger, logging.INFO, "worker.deregistered", workerId=worker_id, found=bool(result.get("found")))
+    return result
 
 
 @app.get("/workers")
@@ -180,43 +309,13 @@ async def list_workers(_: None = Depends(require_internal_key)) -> dict[str, Any
     return {"ok": True, "items": await get_coordinator().list_workers()}
 
 
-@app.get("/workers/{worker_id}")
-async def get_worker(worker_id: str, _: None = Depends(require_internal_key)) -> dict[str, Any]:
-    worker = await get_coordinator().get_worker(worker_id)
-    if not worker:
-        raise HTTPException(status_code=404, detail={"ok": False, "error": "worker-not-found"})
-    return {"ok": True, "worker": worker}
-
-
-@app.post("/workers/{worker_id}/heartbeat")
-async def heartbeat(worker_id: str, payload: HeartbeatRequest | None = None, _: None = Depends(require_internal_key)) -> dict[str, Any]:
-    worker = await get_coordinator().heartbeat(worker_id, metadata=(payload.metadata if payload else None))
-    if not worker:
-        raise HTTPException(status_code=404, detail={"ok": False, "error": "worker-not-found"})
-    return {"ok": True, "worker": worker}
-
-
-@app.post("/workers/{worker_id}/deregister")
-async def deregister_worker(worker_id: str, _: None = Depends(require_internal_key)) -> dict[str, Any]:
-    removed = await get_coordinator().deregister(worker_id)
-    if not removed:
-        raise HTTPException(status_code=404, detail={"ok": False, "error": "worker-not-found"})
-    return {"ok": True, "deregistered": True, "workerId": worker_id}
-
-
-@app.get("/coordination/locks")
-async def list_locks(_: None = Depends(require_internal_key)) -> dict[str, Any]:
-    return {"ok": True, "items": await get_coordinator().list_locks()}
-
+# --- Locks (coordination) ---
 
 @app.post("/coordination/locks/{name}/acquire")
 async def acquire_lock(name: str, payload: AcquireLockRequest, response: Response, _: None = Depends(require_internal_key)) -> dict[str, Any]:
     result = await get_coordinator().acquire_lock(name=name, owner_worker_id=payload.ownerWorkerId, ttl_seconds=payload.ttlSeconds)
     if not result.get("ok"):
-        err = result.get("error")
-        if err == "worker-not-found":
-            response.status_code = status.HTTP_404_NOT_FOUND
-        elif err in {"worker-stale", "lock-held"}:
+        if result.get("error") == "lock-held":
             response.status_code = status.HTTP_409_CONFLICT
         else:
             response.status_code = status.HTTP_400_BAD_REQUEST
@@ -249,7 +348,7 @@ def _job_error_response(result: dict[str, Any], response: Response) -> dict[str,
 
 
 @app.post("/jobs", status_code=status.HTTP_201_CREATED)
-async def create_job(payload: CreateJobRequest, _: None = Depends(require_internal_key)) -> dict[str, Any]:
+async def create_job(payload: CreateJobRequest, req: Request, _: None = Depends(require_internal_key)) -> dict[str, Any]:
     from datetime import datetime, timezone
 
     run_at = None
@@ -259,8 +358,8 @@ async def create_job(payload: CreateJobRequest, _: None = Depends(require_intern
             if run_at.tzinfo is None:
                 run_at = run_at.replace(tzinfo=timezone.utc)
         except Exception:
-            raise HTTPException(status_code=400, detail={"ok": False, "error": "invalid-run-at"})
-    return await get_jobs().create_job(
+            raise HTTPException(status_code=400, detail={"ok": False, "error": "invalid-run-at", "requestId": request_id(req)})
+    result = await get_jobs().create_job(
         job_type=payload.type,
         payload=payload.payload,
         priority=payload.priority,
@@ -269,8 +368,20 @@ async def create_job(payload: CreateJobRequest, _: None = Depends(require_intern
         execution_timeout_seconds=payload.executionTimeoutSeconds,
         idempotency_key=payload.idempotencyKey,
         run_at=run_at,
-        metadata=payload.metadata,
+        metadata={**payload.metadata, "apiRequestId": request_id(req)},
     )
+    job = (result or {}).get("job") or {}
+    log_event(
+        logger,
+        logging.INFO,
+        "job.created" if not result.get("deduped") else "job.deduped",
+        requestId=request_id(req),
+        jobId=job.get("jobId"),
+        jobType=job.get("type"),
+        deduped=bool(result.get("deduped")),
+        idempotencyKey=bool(payload.idempotencyKey),
+    )
+    return result
 
 
 @app.get("/jobs")
@@ -289,7 +400,11 @@ async def get_job(job_id: str, response: Response, _: None = Depends(require_int
 
 @app.post("/jobs/claim-next")
 async def claim_next_job(payload: ClaimNextJobRequest, _: None = Depends(require_internal_key)) -> dict[str, Any]:
-    return await get_jobs().claim_next_job(worker_id=payload.workerId, job_types=payload.types or None, lease_seconds=payload.leaseSeconds)
+    result = await get_jobs().claim_next_job(worker_id=payload.workerId, job_types=payload.types or None, lease_seconds=payload.leaseSeconds)
+    job = (result or {}).get("job")
+    if job:
+        log_event(logger, logging.INFO, "job.claimed", jobId=job.get("jobId"), jobType=job.get("type"), workerId=payload.workerId, attempt=job.get("attempt"), fencingToken=job.get("fencingToken"))
+    return result
 
 
 @app.post("/jobs/{job_id}/claim")
@@ -297,6 +412,8 @@ async def claim_job(job_id: str, payload: ClaimJobRequest, response: Response, _
     result = await get_jobs().claim_job(job_id, worker_id=payload.workerId, lease_seconds=payload.leaseSeconds)
     if not result.get("ok"):
         return _job_error_response(result, response)
+    job = result.get("job") or {}
+    log_event(logger, logging.INFO, "job.claimed", jobId=job.get("jobId"), jobType=job.get("type"), workerId=payload.workerId, attempt=job.get("attempt"), fencingToken=job.get("fencingToken"))
     return result
 
 
@@ -305,6 +422,8 @@ async def heartbeat_job(job_id: str, payload: JobHeartbeatRequest, response: Res
     result = await get_jobs().heartbeat_job(job_id, worker_id=payload.workerId, lease_seconds=payload.leaseSeconds, fencing_token=payload.fencingToken)
     if not result.get("ok"):
         return _job_error_response(result, response)
+    job = result.get("job") or {}
+    log_event(logger, logging.DEBUG, "job.heartbeat", jobId=job.get("jobId"), workerId=payload.workerId, fencingToken=payload.fencingToken, claimExpiresAt=str(job.get("claimExpiresAt")))
     return result
 
 
@@ -313,6 +432,8 @@ async def complete_job(job_id: str, payload: CompleteJobRequest, response: Respo
     result = await get_jobs().complete_job(job_id, worker_id=payload.workerId, result=payload.result, fencing_token=payload.fencingToken)
     if not result.get("ok"):
         return _job_error_response(result, response)
+    job = result.get("job") or {}
+    log_event(logger, logging.INFO, "job.completed", jobId=job.get("jobId"), jobType=job.get("type"), workerId=payload.workerId, attempt=job.get("attempt"), fencingToken=payload.fencingToken, status=job.get("status"))
     return result
 
 
@@ -328,6 +449,24 @@ async def fail_job(job_id: str, payload: FailJobRequest, response: Response, _: 
     )
     if not result.get("ok"):
         return _job_error_response(result, response)
+    job = result.get("job") or {}
+    final_status = result.get("status") or job.get("status")
+    log_event(
+        logger,
+        logging.WARN if final_status == "retry_scheduled" else logging.ERROR,
+        "job.failed",
+        jobId=job.get("jobId"),
+        jobType=job.get("type"),
+        workerId=payload.workerId,
+        attempt=job.get("attempt"),
+        fencingToken=payload.fencingToken,
+        status=final_status,
+        retryable=bool(payload.retryable),
+        retryDecision="scheduled" if final_status == "retry_scheduled" else "none",
+        errorCode=(payload.error or {}).get("code"),
+        errorMessage=(payload.error or {}).get("message"),
+        retryAt=str(job.get("nextRunAt")) if job.get("nextRunAt") else None,
+    )
     return result
 
 
@@ -336,6 +475,8 @@ async def cancel_job(job_id: str, response: Response, payload: CancelJobRequest 
     result = await get_jobs().cancel_job(job_id, reason=(payload.reason if payload else None))
     if not result.get("ok"):
         return _job_error_response(result, response)
+    job = result.get("job") or {}
+    log_event(logger, logging.INFO, "job.cancelled", jobId=job.get("jobId"), jobType=job.get("type"), status=job.get("status"), reason=(payload.reason if payload else None))
     return result
 
 
@@ -344,4 +485,6 @@ async def retry_job(job_id: str, response: Response, _: None = Depends(require_i
     result = await get_jobs().retry_job(job_id)
     if not result.get("ok"):
         return _job_error_response(result, response)
+    job = result.get("job") or {}
+    log_event(logger, logging.INFO, "job.retry_requested", jobId=job.get("jobId"), jobType=job.get("type"), status=job.get("status"))
     return result

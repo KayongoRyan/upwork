@@ -63,7 +63,9 @@ The worker enforces per-job execution timeouts (`executionTimeoutSeconds` or `JO
 | `INTERNAL_WORKER_POLL_INTERVAL_SECONDS` | `2.0` | Poll interval when no job is available |
 | `INTERNAL_WORKER_HEARTBEAT_SECONDS` | `15` | Worker/job heartbeat interval |
 | `INTERNAL_WORKER_CLAIM_LEASE_SECONDS` | `JOB_CLAIM_LEASE_SECONDS` | Claim lease for worker |
-| `INTERNAL_WORKER_LOG_LEVEL` | `INFO` | Worker log level |
+| `INTERNAL_WORKER_HEALTH_FILE` | empty | Worker heartbeat file path for container liveness checks |
+| `INTERNAL_WORKER_HEALTH_MAX_AGE_SECONDS` | `90` | Max heartbeat file age before worker healthcheck fails |
+| `INTERNAL_SERVICE_HEALTHCHECK_MODE` | `fastapi` | Healthcheck mode: `fastapi` (`/health`) or `worker` (heartbeat file) |
 
 ## Persistence
 
@@ -71,13 +73,20 @@ Job records, idempotency keys, worker registrations, coordination locks, and fen
 
 ## Security
 
-All endpoints except `GET /health` require `X-Internal-Service-Key` when `INTERNAL_SERVICE_KEY` is configured. Express should call this service using `backend/src/lib/internalServiceClient.js`.
+All endpoints except `GET /health` and `GET /ready` require `X-Internal-Service-Key` when `INTERNAL_SERVICE_KEY` is configured. Express should call this service using `backend/src/lib/internalServiceClient.js`.
+
+## Observability
+
+- Logs are structured JSON (`ts`, `level`, `service`, `env`, `event`, and context fields).
+- `X-Request-Id` is accepted when safe (or generated) and returned on responses; request logs include sanitized paths (sensitive query params redacted).
+- Job/worker logs include safe IDs (`jobId`, `jobType`, `workerId`, `attempt`, `fencingToken`) and status/duration/retry decision. Job payloads/results and secrets are not logged.
+- Worker healthcheck mode (`INTERNAL_SERVICE_HEALTHCHECK_MODE=worker`) uses `INTERNAL_WORKER_HEALTH_FILE` freshness (`INTERNAL_WORKER_HEALTH_MAX_AGE_SECONDS`) to detect stale workers.
 
 ## Endpoints
 
 ### Health/coordination
-- `GET /health` - liveness (open)
-- `GET /ready` - readiness + coordination status
+- `GET /health` - liveness (process up; includes dependency status but does not fail for Mongo)
+- `GET /ready` - readiness (MongoDB + coordinator/jobs ready; returns 503 when not ready)
 - `GET /coordination/status` - worker/lock summary
 - `POST /workers/register` - register worker `{name, capabilities?, metadata?, workerId?}`
 - `GET /workers` - list workers

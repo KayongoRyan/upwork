@@ -23,7 +23,7 @@ healthRouter.get("/", async (req, res) => {
       service: "vertexa-cpmis-api",
       apiVersion: config.apiVersion,
       mongodb: "disconnected",
-      ...(config.isProduction ? {} : { uri: config.mongoUri, help: mongoStartupHelp }),
+      ...(config.isProduction ? {} : { help: mongoStartupHelp }),
       requestId: req.requestId,
     });
   }

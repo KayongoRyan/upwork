@@ -1,0 +1,155 @@
+from __future__ import annotations
+
+import json
+import logging
+import re
+import sys
+from datetime import datetime, timezone
+from typing import Any
+from uuid import uuid4
+
+from . import config
+
+REDACTED = "[REDACTED]"
+REQUEST_ID_MAX = 128
+REQUEST_ID_SAFE = re.compile(r"^[A-Za-z0-9._:-]+$")
+SENSITIVE_KEY = re.compile(
+    r"(^|_)(password|passwd|pwd|otp|code|token|secret|api[-_]?key|authorization|cookie|set-cookie|session|csrf|access[-_]?token|refresh[-_]?token|client[-_]?secret|database[-_]?url|mongo(?:db)?[-_]?uri|connection[-_]?string)$",
+    re.IGNORECASE,
+)
+SENSITIVE_QUERY_KEY = re.compile(r"token|key|secret|password|otp|code|signature|auth|session|cookie", re.IGNORECASE)
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def normalize_request_id(value: str | None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    trimmed = value.strip()
+    if not trimmed or len(trimmed) > REQUEST_ID_MAX:
+        return None
+    if not REQUEST_ID_SAFE.match(trimmed):
+        return None
+    return trimmed
+
+
+def new_request_id() -> str:
+    return str(uuid4())
+
+
+def sanitize_mongo_uri(value: str) -> str:
+    try:
+        # Avoid importing urllib for edge cases; simple credential scrub is enough.
+        return re.sub(r"//([^@/\s]+)@", f"//{REDACTED}@", value)
+    except Exception:
+        return "[invalid-mongo-uri]"
+
+
+def sanitize_url_path(value: str) -> str:
+    raw = value or "/"
+    if "?" not in raw:
+        return raw
+    path, query = raw.split("?", 1)
+    try:
+        from urllib.parse import parse_qsl, urlencode
+
+        pairs = []
+        for k, v in parse_qsl(query, keep_blank_values=True):
+            pairs.append((k, REDACTED if SENSITIVE_QUERY_KEY.search(k) else v))
+        q = urlencode(pairs)
+        return f"{path}?{q}" if q else path
+    except Exception:
+        return path
+
+
+def redact_value(value: Any, key_hint: str = "", depth: int = 0) -> Any:
+    if value is None:
+        return None
+    if key_hint and SENSITIVE_KEY.search(key_hint):
+        return REDACTED
+    if isinstance(value, str):
+        if "mongodb" in value.lower() and re.search(r"//[^@/\s]+@", value):
+            return sanitize_mongo_uri(value)
+        if key_hint and re.search(r"url|path", key_hint, re.IGNORECASE) and "?" in value:
+            return sanitize_url_path(value)
+        return value if len(value) <= 2048 else value[:2048] + "…"
+    if isinstance(value, (int, float, bool)):
+        return value
+    if isinstance(value, dict):
+        if depth >= 6:
+            return "[Truncated]"
+        return {str(k): redact_value(v, str(k), depth + 1) for k, v in list(value.items())[:100]}
+    if isinstance(value, (list, tuple)):
+        if depth >= 6:
+            return "[Truncated]"
+        return [redact_value(v, "", depth + 1) for v in list(value)[:50]]
+    return str(value)
+
+
+class JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        entry: dict[str, Any] = {
+            "ts": utc_now_iso(),
+            "level": record.levelname.lower(),
+            "service": getattr(record, "service", config.SERVICE_NAME),
+            "env": config.NODE_ENV,
+            "event": getattr(record, "event", record.name),
+        }
+        # common correlation fields
+        for key in ("requestId", "jobId", "workerId", "durationMs", "jobType", "attempt", "fencingToken", "status"):
+            val = getattr(record, key, None)
+            if val is not None:
+                entry[key] = val
+        message = record.getMessage()
+        if message and message != entry["event"]:
+            entry["message"] = message
+        meta = getattr(record, "meta", None)
+        if isinstance(meta, dict) and meta:
+            entry["meta"] = redact_value(meta)
+        if record.exc_info:
+            exc = self.formatException(record.exc_info)
+            entry["error"] = {"type": record.exc_info[0].__name__ if record.exc_info[0] else "Exception", "message": str(record.exc_info[1])}
+            if not config.IS_PRODUCTION:
+                entry["error"]["stack"] = exc
+        return json.dumps(entry, ensure_ascii=False, default=str)
+
+
+def configure_json_logging(service_name: str | None = None) -> None:
+    root = logging.getLogger()
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(JsonFormatter())
+    root.handlers = [handler]
+    root.setLevel(logging.DEBUG if not config.IS_PRODUCTION else logging.INFO)
+    # quiet noisy libs a bit
+    logging.getLogger("uvicorn.access").handlers = [handler]
+    logging.getLogger("uvicorn.access").propagate = False
+    logging.getLogger("uvicorn.error").handlers = [handler]
+    logging.getLogger("uvicorn.error").propagate = False
+    if service_name:
+        # store for formatters that read config.SERVICE_NAME at import time; config is static but this keeps intent clear.
+        pass
+
+
+def log_event(logger: logging.Logger, level: int, event: str, **fields: Any) -> None:
+    # reserved LogRecord attributes that must not be passed via `extra`
+    reserved = {
+        "name", "msg", "args", "levelname", "levelno", "pathname", "filename", "module",
+        "exc_info", "exc_text", "stack_info", "lineno", "funcName", "created", "msecs",
+        "relativeCreated", "thread", "threadName", "processName", "process", "message",
+    }
+    extra: dict[str, Any] = {"event": event}
+    meta: dict[str, Any] = {}
+    for k, v in fields.items():
+        if v is None:
+            continue
+        if k in ("requestId", "jobId", "workerId", "durationMs", "jobType", "attempt", "fencingToken", "status", "service"):
+            extra[k] = v
+        elif k in reserved:
+            meta[f"_{k}"] = v
+        else:
+            meta[k] = v
+    if meta:
+        extra["meta"] = meta
+    logger.log(level, event, extra=extra)

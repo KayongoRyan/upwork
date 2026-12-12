@@ -11,11 +11,22 @@ let db = null;
 /** @type {Promise<import("mongodb").Db> | null} */
 let connecting = null;
 
-export const mongoStartupHelp = `MongoDB is not running at ${config.mongoUri}
-  • Dev (Compass): from repo root run \`npm run mongo:local\`, then Compass → mongodb://127.0.0.1:27017/
-  • Local service: install MongoDB Community Server and start the MongoDB service
-  • Atlas: set MONGODB_URI in backend/.env to your mongodb+srv://… string
-  • Docker: docker run -d -p 27017:27017 --name mongo mongo:7`;
+function redactMongoUri(value) {
+  try {
+    const url = new URL(String(value));
+    if (url.username) url.username = "[REDACTED]";
+    if (url.password) url.password = "[REDACTED]";
+    return url.toString();
+  } catch {
+    return String(value).replace(/\/\/([^@/\s]+)@/g, "//[REDACTED]@");
+  }
+}
+
+export const mongoStartupHelp = `MongoDB is not running at ${redactMongoUri(config.mongoUri)}
+  - Dev (Compass): from repo root run \`npm run mongo:local\`, then Compass -> mongodb://127.0.0.1:27017/
+  - Local service: install MongoDB Community Server and start the MongoDB service
+  - Atlas: set MONGODB_URI in backend/.env to your mongodb+srv://... string
+  - Docker: docker run -d -p 27017:27017 --name mongo mongo:7`;
 
 export async function connectDb() {
   if (db) return db;

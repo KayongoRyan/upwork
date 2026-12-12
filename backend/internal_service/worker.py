@@ -5,6 +5,7 @@ import logging
 import os
 import signal
 import socket
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -13,6 +14,7 @@ from . import config
 from .coordinator import WorkerCoordinator
 from .db import MongoManager
 from .jobs import JobStore
+from .observability import configure_json_logging, log_event
 from .processing.errors import NonRetryableJobError, RetryableJobError
 from .processing.registry import HandlerRegistry
 
@@ -44,338 +46,226 @@ class WorkerRunner:
         worker_name: str | None = None,
         job_types: list[str] | None = None,
         poll_interval_seconds: float = 2.0,
-        heartbeat_interval_seconds: float = 15.0,
-        lease_seconds: int | None = None,
+        heartbeat_interval_seconds: float | None = None,
+        heartbeat_file: str | None = None,
     ) -> None:
-        self._db_manager = db_manager
-        self._jobs = job_store
-        self._coordinator = coordinator
-        self._registry = registry or HandlerRegistry().load_builtin()
-        self.worker_id = worker_id or _env("INTERNAL_WORKER_ID", f"wrk_{socket.gethostname()}_{os.getpid()}")
-        self.worker_name = worker_name or _env("INTERNAL_WORKER_NAME", f"internal-worker-{socket.gethostname()}")
-        self.job_types = job_types if job_types is not None else [s.strip() for s in _env("INTERNAL_WORKER_JOB_TYPES", "").split(",") if s.strip()]
-        self.poll_interval_seconds = max(0.5, float(_env("INTERNAL_WORKER_POLL_INTERVAL_SECONDS", str(poll_interval_seconds))))
-        self.heartbeat_interval_seconds = max(2.0, float(_env("INTERNAL_WORKER_HEARTBEAT_SECONDS", str(heartbeat_interval_seconds))))
-        self.lease_seconds = int(_env("INTERNAL_WORKER_CLAIM_LEASE_SECONDS", str(lease_seconds or config.JOB_CLAIM_LEASE_SECONDS)))
+        self.db_manager = db_manager or MongoManager()
+        self.jobs = job_store
+        self.coordinator = coordinator
+        self.registry = registry or HandlerRegistry()
+        self.worker_id = worker_id or _env("INTERNAL_WORKER_ID", f"wrk_{socket.gethostname().replace('.', '_')}_{os.getpid()}")
+        self.worker_name = worker_name or _env("INTERNAL_WORKER_NAME", self.worker_id)
+        self.job_types = [t.strip() for t in (job_types or [s.strip() for s in _env("INTERNAL_WORKER_JOB_TYPES", "").split(",") if s.strip()])]
+        self.poll_interval_seconds = max(0.2, float(_env("INTERNAL_WORKER_POLL_INTERVAL_SECONDS", str(poll_interval_seconds))))
+        self.heartbeat_interval_seconds = max(
+            1.0,
+            float(_env("INTERNAL_WORKER_HEARTBEAT_INTERVAL_SECONDS", str(heartbeat_interval_seconds or max(5, config.WORKER_HEARTBEAT_TTL_SECONDS // 2)))),
+        )
+        self.heartbeat_file = (
+            heartbeat_file
+            if heartbeat_file is not None
+            else (_env("INTERNAL_WORKER_HEALTH_FILE", "").strip() or None)
+        )
         self._stop = asyncio.Event()
         self._registered = False
 
-    @property
-    def jobs(self) -> JobStore:
-        if self._jobs is None:
-            raise RuntimeError("JobStore not initialized")
-        return self._jobs
-
-    @property
-    def coordinator(self) -> WorkerCoordinator:
-        if self._coordinator is None:
-            raise RuntimeError("WorkerCoordinator not initialized")
-        return self._coordinator
+    def request_stop(self) -> None:
+        self._stop.set()
 
     async def start(self) -> None:
-        if self._jobs is None or self._coordinator is None:
-            self._db_manager = self._db_manager or MongoManager()
-            db = await self._db_manager.connect()
-            self._jobs = JobStore(
-                db,
-                default_max_attempts=config.JOB_DEFAULT_MAX_ATTEMPTS,
-                default_retry_delay_seconds=config.JOB_DEFAULT_RETRY_DELAY_SECONDS,
-                claim_lease_seconds=config.JOB_CLAIM_LEASE_SECONDS,
-            )
-            self._coordinator = WorkerCoordinator(
-                db,
-                worker_ttl_seconds=config.WORKER_HEARTBEAT_TTL_SECONDS,
-                lock_ttl_seconds=config.LOCK_TTL_SECONDS,
-            )
-        await self.register()
-
-    async def close(self) -> None:
-        if self._registered and self._coordinator is not None:
-            try:
-                await self._coordinator.deregister(self.worker_id)
-            except Exception:
-                log.exception("worker.deregister_failed worker_id=%s", self.worker_id)
-            self._registered = False
-        if self._db_manager is not None:
-            await self._db_manager.close()
-
-    async def register(self) -> None:
-        await self.coordinator.register_worker(
-            name=self.worker_name,
-            capabilities=self.job_types or ["*"],
-            metadata={
-                "pid": os.getpid(),
-                "hostname": socket.gethostname(),
-                "startedAt": datetime.now(timezone.utc).isoformat(),
-                "jobTypes": self.job_types,
-            },
-            worker_id=self.worker_id,
+        configure_json_logging(config.SERVICE_NAME)
+        db = await self.db_manager.connect()
+        self.coordinator = self.coordinator or WorkerCoordinator(db, worker_ttl_seconds=config.WORKER_HEARTBEAT_TTL_SECONDS, lock_ttl_seconds=config.LOCK_TTL_SECONDS)
+        self.jobs = self.jobs or JobStore(
+            db,
+            default_max_attempts=config.JOB_DEFAULT_MAX_ATTEMPTS,
+            default_retry_delay_seconds=config.JOB_DEFAULT_RETRY_DELAY_SECONDS,
+            default_lease_seconds=config.JOB_CLAIM_LEASE_SECONDS,
+            default_execution_timeout_seconds=config.JOB_EXECUTION_TIMEOUT_SECONDS,
         )
+        worker = await self.coordinator.register_worker(
+            name=self.worker_name,
+            worker_id=self.worker_id,
+            capabilities=self.job_types or ["*"],
+            metadata={"pid": os.getpid(), "hostname": socket.gethostname(), "version": config.SERVICE_VERSION},
+        )
+        self.worker_id = str(worker["workerId"])
         self._registered = True
-        self._touch_health_file()
-        log.info("worker.registered worker_id=%s types=%s", self.worker_id, self.job_types or ["*"])
+        self._touch_heartbeat_file()
+        log_event(log, logging.INFO, "worker.started", workerId=self.worker_id, workerName=self.worker_name, jobTypes=self.job_types or ["*"], heartbeatFile=self.heartbeat_file)
+
+    async def stop(self) -> None:
+        if self._registered and self.coordinator is not None:
+            try:
+                await self.coordinator.deregister(self.worker_id)
+            except Exception:
+                log_event(log, logging.WARNING, "worker.deregister_failed", workerId=self.worker_id)
+        await self.db_manager.close()
+        self._registered = False
+        log_event(log, logging.INFO, "worker.stopped", workerId=self.worker_id)
 
     async def run_forever(self) -> None:
         await self.start()
-        worker_hb = asyncio.create_task(self._worker_heartbeat_loop(), name="worker-heartbeat")
         try:
             while not self._stop.is_set():
-                try:
-                    claimed = await self._claim_and_process_one()
-                except Exception:
-                    log.exception("worker.loop_error worker_id=%s", self.worker_id)
-                    claimed = False
-                if not claimed:
+                processed = await self.run_once()
+                self._touch_heartbeat_file()
+                if not processed:
                     try:
                         await asyncio.wait_for(self._stop.wait(), timeout=self.poll_interval_seconds)
                     except asyncio.TimeoutError:
                         pass
         finally:
-            worker_hb.cancel()
-            try:
-                await worker_hb
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                log.exception("worker.heartbeat_task_failed worker_id=%s", self.worker_id)
-            await self.close()
+            await self.stop()
 
-    def request_stop(self) -> None:
-        self._stop.set()
-
-    def _touch_health_file(self) -> None:
-        path = os.getenv("INTERNAL_WORKER_HEALTH_FILE", "").strip()
+    def _touch_heartbeat_file(self) -> None:
+        path = self.heartbeat_file
         if not path:
             return
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(datetime.now(timezone.utc).isoformat())
+            directory = os.path.dirname(path)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(datetime.now(timezone.utc).isoformat().replace("+00:00", "Z") + "\n")
         except Exception:
-            log.exception("worker.health_file_write_failed path=%s", path)
+            log_event(log, logging.WARNING, "worker.heartbeat_file_write_failed", workerId=self.worker_id)
 
-    async def _worker_heartbeat_loop(self) -> None:
-        while not self._stop.is_set():
-            try:
-                await self.coordinator.heartbeat(self.worker_id, metadata={"lastLoopAt": datetime.now(timezone.utc).isoformat()})
-                self._touch_health_file()
-            except Exception:
-                log.exception("worker.heartbeat_failed worker_id=%s", self.worker_id)
-            try:
-                await asyncio.wait_for(self._stop.wait(), timeout=min(self.heartbeat_interval_seconds, 30.0))
-            except asyncio.TimeoutError:
-                pass
-
-    async def _claim_and_process_one(self) -> bool:
-        res = await self.jobs.claim_next_job(worker_id=self.worker_id, job_types=self.job_types or None, lease_seconds=self.lease_seconds)
-        if not res.get("ok"):
-            log.warning("worker.claim_failed worker_id=%s result=%s", self.worker_id, res)
-            return False
-        job = res.get("job")
+    async def run_once(self) -> bool:
+        assert self.jobs is not None
+        assert self.coordinator is not None
+        self._touch_heartbeat_file()
+        try:
+            await self.coordinator.heartbeat(self.worker_id, metadata={"lastLoopAt": datetime.now(timezone.utc).isoformat()})
+        except Exception:
+            log_event(log, logging.WARNING, "worker.heartbeat_failed", workerId=self.worker_id)
+        claim = await self.jobs.claim_next_job(worker_id=self.worker_id, job_types=self.job_types or None)
+        job = claim.get("job") if isinstance(claim, dict) else None
         if not job:
             return False
-        await self._process_job(job)
+        await self._process_claimed_job(job)
         return True
 
-    async def _process_job(self, job: dict[str, Any]) -> None:
-        job_id = str(job.get("jobId"))
-        job_type = str(job.get("type"))
-        fencing_token_raw = job.get("fencingToken")
-        fencing_token = int(fencing_token_raw) if fencing_token_raw is not None else 0
-        timeout_seconds = self._resolve_execution_timeout(job)
-        ctx = WorkerContext(worker_id=self.worker_id, worker_name=self.worker_name, job=job, fencing_token=fencing_token)
-        log.info("worker.job_claimed worker_id=%s job_id=%s type=%s fencing=%s timeout_s=%s", self.worker_id, job_id, job_type, fencing_token, timeout_seconds)
-        if fencing_token < 1:
-            log.warning("worker.missing_fencing_token worker_id=%s job_id=%s", self.worker_id, job_id)
-            return
-
-        hb_stop = asyncio.Event()
-        cancel_event = asyncio.Event()
-        hb_task = asyncio.create_task(self._job_heartbeat_loop(job_id, fencing_token, hb_stop, cancel_event), name=f"job-heartbeat-{job_id}")
-        handler_task = asyncio.create_task(self._registry.dispatch(job, ctx), name=f"job-handler-{job_id}")
-        monitor_task = asyncio.create_task(self._job_monitor_loop(job_id, fencing_token, timeout_seconds, cancel_event), name=f"job-monitor-{job_id}")
-
-        outcome = "failed"
-        try:
-            done, _ = await asyncio.wait(
-                {handler_task, monitor_task},
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-
-            if monitor_task in done and not handler_task.done():
-                reason = monitor_task.result()
-                handler_task.cancel()
-                try:
-                    await handler_task
-                except asyncio.CancelledError:
-                    pass
-                except Exception:
-                    log.exception("worker.job_handler_cancel_error worker_id=%s job_id=%s", self.worker_id, job_id)
-                if reason == "cancelled":
-                    outcome = "cancelled"
-                    log.info("worker.job_cancelled worker_id=%s job_id=%s type=%s", self.worker_id, job_id, job_type)
-                    # Cancellation is controlled by API/cancel endpoint; do not overwrite status.
-                    return
-                if reason == "timeout":
-                    outcome = "timeout"
-                    await self.jobs.fail_job(
-                        job_id,
-                        worker_id=self.worker_id,
-                        error={"code": "execution-timeout", "message": f"Job exceeded execution timeout ({timeout_seconds}s)", "details": {"timeoutSeconds": timeout_seconds}},
-                        retryable=True,
-                        fencing_token=fencing_token,
-                    )
-                    log.warning("worker.job_timeout worker_id=%s job_id=%s type=%s timeout_s=%s", self.worker_id, job_id, job_type, timeout_seconds)
-                    return
-                if reason == "shutdown":
-                    outcome = "shutdown"
-                    await self.jobs.fail_job(
-                        job_id,
-                        worker_id=self.worker_id,
-                        error={"code": "worker-shutdown", "message": "Worker shut down while processing job", "details": {"timeoutSeconds": timeout_seconds}},
-                        retryable=True,
-                        fencing_token=fencing_token,
-                    )
-                    log.warning("worker.job_interrupted_shutdown worker_id=%s job_id=%s type=%s", self.worker_id, job_id, job_type)
-                    return
-
-            if handler_task in done:
-                # Ensure monitor is stopped.
-                monitor_task.cancel()
-                try:
-                    await monitor_task
-                except asyncio.CancelledError:
-                    pass
-                try:
-                    result = handler_task.result()
-                except asyncio.CancelledError:
-                    raise
-                except RetryableJobError as exc:
-                    log.warning("worker.job_retryable_failure worker_id=%s job_id=%s type=%s err=%s", self.worker_id, job_id, job_type, exc)
-                    await self.jobs.fail_job(job_id, worker_id=self.worker_id, error=exc.to_dict(), retryable=True, fencing_token=fencing_token)
-                    return
-                except NonRetryableJobError as exc:
-                    log.warning("worker.job_nonretryable_failure worker_id=%s job_id=%s type=%s err=%s", self.worker_id, job_id, job_type, exc)
-                    await self.jobs.fail_job(job_id, worker_id=self.worker_id, error=exc.to_dict(), retryable=False, fencing_token=fencing_token)
-                    return
-                except Exception as exc:
-                    log.exception("worker.job_unhandled_failure worker_id=%s job_id=%s type=%s", self.worker_id, job_id, job_type)
-                    await self.jobs.fail_job(
-                        job_id,
-                        worker_id=self.worker_id,
-                        error={"code": "unhandled-exception", "message": str(exc), "details": {"exceptionType": type(exc).__name__}},
-                        retryable=False,
-                        fencing_token=fencing_token,
-                    )
-                    return
-
-                await self.jobs.complete_job(job_id, worker_id=self.worker_id, result=result, fencing_token=fencing_token)
-                outcome = "succeeded"
-                log.info("worker.job_completed worker_id=%s job_id=%s type=%s", self.worker_id, job_id, job_type)
-                return
-
-            # Fallback: should not happen, but fail safely.
-            handler_task.cancel()
-            monitor_task.cancel()
-            await asyncio.gather(handler_task, monitor_task, return_exceptions=True)
-            await self.jobs.fail_job(
+    async def _process_claimed_job(self, job: dict[str, Any]) -> None:
+        assert self.jobs is not None
+        job_id = str(job["jobId"])
+        job_type = str(job.get("type") or "")
+        attempt = job.get("attempt")
+        fencing_token = job.get("fencingToken")
+        handler = self.registry.get(job_type)
+        started = time.perf_counter()
+        log_event(log, logging.INFO, "job.started", jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token)
+        if handler is None:
+            result = await self.jobs.fail_job(
                 job_id,
                 worker_id=self.worker_id,
-                error={"code": "worker-internal-error", "message": "Job execution ended in unexpected state"},
-                retryable=True,
+                error={"code": "unsupported-job-type", "message": f"No handler registered for job type '{job_type}'"},
+                retryable=False,
                 fencing_token=fencing_token,
             )
-        finally:
-            hb_stop.set()
-            for t in (hb_task, monitor_task, handler_task):
-                if not t.done():
-                    t.cancel()
-            await asyncio.gather(hb_task, monitor_task, handler_task, return_exceptions=True)
-            log.debug("worker.job_finished worker_id=%s job_id=%s outcome=%s", self.worker_id, job_id, outcome)
+            duration_ms = round((time.perf_counter() - started) * 1000, 2)
+            final = (result or {}).get("job") or {}
+            log_event(log, logging.ERROR, "job.failed", jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token, durationMs=duration_ms, status=(result or {}).get("status") or final.get("status") or "failed", errorCode="unsupported-job-type", retryable=False, retryDecision="none")
+            return
 
-    def _resolve_execution_timeout(self, job: dict[str, Any]) -> int:
-        raw = job.get("executionTimeoutSeconds")
-        if raw is None:
-            raw = (job.get("metadata") or {}).get("executionTimeoutSeconds")
+        stop_hb = asyncio.Event()
+
+        async def hb_loop() -> None:
+            interval = min(self.heartbeat_interval_seconds, max(1.0, float(config.JOB_CLAIM_LEASE_SECONDS) / 3.0))
+            while not stop_hb.is_set():
+                try:
+                    await asyncio.wait_for(stop_hb.wait(), timeout=interval)
+                except asyncio.TimeoutError:
+                    pass
+                if stop_hb.is_set():
+                    break
+                try:
+                    hb = await self.jobs.heartbeat_job(job_id, worker_id=self.worker_id, fencing_token=fencing_token)
+                    if not hb.get("ok"):
+                        log_event(log, logging.WARNING, "job.heartbeat_rejected", jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token, error=hb.get("error"))
+                        stop_hb.set()
+                        return
+                except Exception:
+                    log_event(log, logging.WARNING, "job.heartbeat_error", jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token)
+
+        hb_task = asyncio.create_task(hb_loop())
         try:
-            val = int(raw) if raw is not None else int(config.JOB_EXECUTION_TIMEOUT_SECONDS)
-        except Exception:
-            val = int(config.JOB_EXECUTION_TIMEOUT_SECONDS)
-        return max(1, min(val, 86400))
-
-    async def _job_monitor_loop(self, job_id: str, fencing_token: int | None, timeout_seconds: int, cancel_event: asyncio.Event) -> str:
-        deadline = asyncio.get_running_loop().time() + timeout_seconds
-        poll = min(5.0, max(1.0, timeout_seconds / 10))
-        while not self._stop.is_set():
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                cancel_event.set()
-                return "timeout"
-            try:
-                await asyncio.wait_for(self._stop.wait(), timeout=min(poll, remaining))
-                # Worker shutdown requested - interrupt handler; job will be failed/requeued.
-                cancel_event.set()
-                return "shutdown"
-            except asyncio.TimeoutError:
-                pass
-            try:
-                job = await self.jobs.get_job(job_id)
-            except Exception:
-                log.exception("worker.job_monitor_get_failed worker_id=%s job_id=%s", self.worker_id, job_id)
-                continue
-            if not job:
-                cancel_event.set()
-                return "cancelled"
-            status = job.get("status")
-            if status == "cancelled":
-                cancel_event.set()
-                return "cancelled"
-            if status != "running" or job.get("claimedBy") != self.worker_id or job.get("fencingToken") != fencing_token:
-                cancel_event.set()
-                return "cancelled"
-        cancel_event.set()
-        return "shutdown"
-
-    async def _job_heartbeat_loop(self, job_id: str, fencing_token: int | None, stop: asyncio.Event, cancel_event: asyncio.Event) -> None:
-        interval = max(2.0, min(self.heartbeat_interval_seconds, max(5.0, self.lease_seconds / 3)))
-        while not stop.is_set() and not cancel_event.is_set():
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=interval)
+            result_payload = await handler(WorkerContext(worker_id=self.worker_id, worker_name=self.worker_name, job=job, fencing_token=fencing_token))
+            if not isinstance(result_payload, dict):
+                result_payload = {"value": result_payload}
+            stop_hb.set()
+            await hb_task
+            complete = await self.jobs.complete_job(job_id, worker_id=self.worker_id, result=result_payload, fencing_token=fencing_token)
+            duration_ms = round((time.perf_counter() - started) * 1000, 2)
+            if not complete.get("ok"):
+                log_event(log, logging.WARNING, "job.complete_rejected", jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token, durationMs=duration_ms, error=complete.get("error"))
                 return
-            except asyncio.TimeoutError:
-                pass
+            log_event(log, logging.INFO, "job.completed", jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token, durationMs=duration_ms, status="succeeded", retryDecision="none")
+        except asyncio.CancelledError:
+            stop_hb.set()
             try:
-                res = await self.jobs.heartbeat_job(job_id, worker_id=self.worker_id, lease_seconds=self.lease_seconds, fencing_token=fencing_token)
-                if not res.get("ok"):
-                    log.warning("worker.job_heartbeat_rejected worker_id=%s job_id=%s result=%s", self.worker_id, job_id, res)
-                    cancel_event.set()
-                    return
+                await hb_task
             except Exception:
-                log.exception("worker.job_heartbeat_error worker_id=%s job_id=%s", self.worker_id, job_id)
+                pass
+            raise
+        except (RetryableJobError, NonRetryableJobError, Exception) as exc:
+            stop_hb.set()
+            try:
+                await hb_task
+            except Exception:
+                pass
+            retryable = not isinstance(exc, NonRetryableJobError)
+            if isinstance(exc, RetryableJobError):
+                retryable = True
+            err = {
+                "code": getattr(exc, "code", exc.__class__.__name__),
+                "message": str(exc)[:500],
+                "type": exc.__class__.__name__,
+            }
+            fail = await self.jobs.fail_job(job_id, worker_id=self.worker_id, error=err, retryable=retryable, fencing_token=fencing_token)
+            duration_ms = round((time.perf_counter() - started) * 1000, 2)
+            final_status = (fail or {}).get("status") or ((fail or {}).get("job") or {}).get("status") or ("retry_scheduled" if retryable and (fail or {}).get("ok") else "failed")
+            retry_decision = "scheduled" if final_status == "retry_scheduled" else "none"
+            log_event(
+                log,
+                logging.WARNING if retry_decision == "scheduled" else logging.ERROR,
+                "job.failed",
+                jobId=job_id,
+                jobType=job_type,
+                workerId=self.worker_id,
+                attempt=attempt,
+                fencingToken=fencing_token,
+                durationMs=duration_ms,
+                status=final_status,
+                errorCode=err["code"],
+                errorMessage=err["message"],
+                retryable=retryable,
+                retryDecision=retry_decision,
+                retryAt=str(((fail or {}).get("job") or {}).get("nextRunAt")) if ((fail or {}).get("job") or {}).get("nextRunAt") else None,
+            )
 
 
-async def run_worker() -> None:
-    logging.basicConfig(level=os.getenv("INTERNAL_WORKER_LOG_LEVEL", "INFO").upper(), format="%(asctime)s %(levelname)s %(name)s %(message)s")
+async def main() -> None:
+    configure_json_logging(config.SERVICE_NAME)
     runner = WorkerRunner()
     loop = asyncio.get_running_loop()
+    stop_event = asyncio.Event()
+
+    def _signal(*_args: Any) -> None:
+        log_event(log, logging.INFO, "worker.signal_received", workerId=runner.worker_id)
+        runner.request_stop()
+        stop_event.set()
+
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
-            loop.add_signal_handler(sig, runner.request_stop)
+            loop.add_signal_handler(sig, _signal)
         except NotImplementedError:
-            # Windows/proactor may not support add_signal_handler for all signals.
-            pass
-    try:
-        await runner.run_forever()
-    finally:
-        # close() is called by run_forever finally, but safe if start failed partially.
-        pass
+            # Windows Proactor loop may not support add_signal_handler for SIGTERM in some contexts.
+            signal.signal(sig, lambda *_a: _signal())
 
-
-def main() -> None:
-    try:
-        asyncio.run(run_worker())
-    except KeyboardInterrupt:
-        pass
+    run_task = asyncio.create_task(runner.run_forever())
+    await run_task
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
