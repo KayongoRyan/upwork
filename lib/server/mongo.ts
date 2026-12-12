@@ -108,8 +108,9 @@ async function openRuntime(): Promise<MongoRuntime | null> {
     await client.close().catch(() => undefined);
     if (!store.__cpmisMongoWarned) {
       store.__cpmisMongoWarned = true;
+      const safeUri = mongoUri().replace(/\/\/([^@/\s]+)@/g, "//[REDACTED]@");
       console.warn(
-        `[mongo] MongoDB is not reachable at ${mongoUri()}. ` +
+        `[mongo] MongoDB is not reachable (${safeUri}). ` +
           "The preview will use in-memory state until a database is available.\n" +
           `[mongo] ${(error as Error).message}`,
       );

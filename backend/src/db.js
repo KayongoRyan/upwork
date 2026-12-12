@@ -1,6 +1,7 @@
 import { MongoClient } from "mongodb";
 import { config } from "./config.js";
-import { getMongoRuntime, mongoUri, resetMongoRuntime } from "@/lib/server/mongo.ts";
+import { getMongoRuntime, resetMongoRuntime } from "@/lib/server/mongo.ts";
+import { logger, sanitizeMongoUri } from "./lib/logger.ts";
 
 /** @type {MongoClient | null} */
 let client = null;
@@ -11,21 +12,11 @@ let db = null;
 /** @type {Promise<import("mongodb").Db> | null} */
 let connecting = null;
 
-function redactMongoUri(value) {
-  try {
-    const url = new URL(String(value));
-    if (url.username) url.username = "[REDACTED]";
-    if (url.password) url.password = "[REDACTED]";
-    return url.toString();
-  } catch {
-    return String(value).replace(/\/\/([^@/\s]+)@/g, "//[REDACTED]@");
-  }
-}
-
-export const mongoStartupHelp = `MongoDB is not running at ${redactMongoUri(config.mongoUri)}
-  - Dev (Compass): from repo root run \`npm run mongo:local\`, then Compass -> mongodb://127.0.0.1:27017/
+// Safe, non-secret developer diagnostics (no credentials, no host/connection options).
+export const mongoStartupHelp = `MongoDB is not reachable.
+  - Dev (Compass): from repo root run \`npm run mongo:local\`, then connect Compass to your local MongoDB instance
   - Local service: install MongoDB Community Server and start the MongoDB service
-  - Atlas: set MONGODB_URI in backend/.env to your mongodb+srv://... string
+  - Atlas: set MONGODB_URI in backend/.env (mongodb+srv://...)
   - Docker: docker run -d -p 27017:27017 --name mongo mongo:7`;
 
 export async function connectDb() {
@@ -55,7 +46,16 @@ export async function connectDb() {
 export async function ensureCpmisDbs() {
   const runtime = await getMongoRuntime();
   if (!runtime && process.env.NODE_ENV === "production") {
-    throw new Error(`CPMIS MongoDB runtime unavailable at ${mongoUri()}`);
+    // Controlled redacted diagnostic (never embed raw connection string in thrown errors).
+    logger.error("mongo.runtime_unavailable", undefined, {
+      code: "mongo-runtime-unavailable",
+      mongoUriConfigured: Boolean(config.mongoUri),
+      mongoUri: typeof config.mongoUri === "string" ? sanitizeMongoUri(config.mongoUri) : undefined,
+    });
+    const err = new Error("CPMIS MongoDB runtime unavailable.");
+    err.code = "mongo-runtime-unavailable";
+    err.status = 503;
+    throw err;
   }
   return runtime;
 }
