@@ -106,7 +106,10 @@ function createPortalServer(upgrade) {
       }
     });
   });
-  server.keepAliveTimeout = 8_000;
+  // Disable HTTP keep-alive. Docker Desktop (Windows) port-forwarded connections
+  // can break SSR page responses (host access returned 500) while the same routes
+  // work over Docker network/internal container access.
+  server.keepAliveTimeout = 0;
   server.headersTimeout = 20_000;
   server.requestTimeout = 60_000;
   server.timeout = 60_000;
@@ -173,6 +176,7 @@ function bindPortal(portal, upgrade, attempt) {
   });
   v6.listen(port, "::1");
 }
+
 
 
 
