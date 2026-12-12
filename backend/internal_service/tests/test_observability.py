@@ -1,0 +1,273 @@
+import asyncio
+import io
+import json
+import logging
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest import mock
+
+from fastapi import Response
+
+
+class ObservabilityTests(unittest.TestCase):
+    def test_normalize_request_id_accepts_safe_and_rejects_unsafe(self):
+        from internal_service.observability import normalize_request_id
+
+        self.assertEqual(normalize_request_id("req-123.abc:XYZ"), "req-123.abc:XYZ")
+        self.assertEqual(normalize_request_id("  abc  "), "abc")
+        self.assertIsNone(normalize_request_id(""))
+        self.assertIsNone(normalize_request_id("bad value"))
+        self.assertIsNone(normalize_request_id("bad\nvalue"))
+        self.assertIsNone(normalize_request_id("x" * 129))
+        self.assertIsNone(normalize_request_id(None))
+
+    def test_sanitize_url_path_redacts_sensitive_query_params(self):
+        from internal_service.observability import sanitize_url_path
+
+        self.assertEqual(
+            sanitize_url_path("/jobs?token=abc&status=queued&access_token=x"),
+            "/jobs?token=%5BREDACTED%5D&status=queued&access_token=%5BREDACTED%5D",
+        )
+
+    def test_redact_value_redacts_secrets_and_mongo_uri(self):
+        from internal_service.observability import redact_value
+
+        redacted = redact_value({
+            "password": "pw",
+            "apiKey": "k",
+            "nested": {"otp": "123456", "safe": "ok"},
+            "mongodbUri": "mongodb://user:secret@mongo:27017/db",
+            "path": "/x?session=abc&id=1",
+        })
+        self.assertEqual(redacted["password"], "[REDACTED]")
+        self.assertEqual(redacted["apiKey"], "[REDACTED]")
+        self.assertEqual(redacted["nested"]["otp"], "[REDACTED]")
+        self.assertEqual(redacted["nested"]["safe"], "ok")
+        self.assertNotIn("user:secret", str(redacted["mongodbUri"]))
+        self.assertIn("id=1", str(redacted["path"]))
+        self.assertIn("session=%5BREDACTED%5D", str(redacted["path"]))
+
+    def test_json_formatter_emits_required_fields(self):
+        from internal_service.observability import JsonFormatter
+
+        record = logging.LogRecord(
+            name="cpmis.internal.worker",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=1,
+            msg="job.failed",
+            args=(),
+            exc_info=None,
+        )
+        record.event = "job.failed"
+        record.requestId = "req-1"
+        record.jobId = "job_1"
+        record.workerId = "wrk_1"
+        record.durationMs = 12.5
+        record.meta = {"attempt": 2, "password": "secret", "status": "retry_scheduled"}
+        line = JsonFormatter().format(record)
+        entry = json.loads(line)
+        self.assertEqual(entry["level"], "info")
+        self.assertEqual(entry["event"], "job.failed")
+        self.assertEqual(entry["requestId"], "req-1")
+        self.assertEqual(entry["jobId"], "job_1")
+        self.assertEqual(entry["workerId"], "wrk_1")
+        self.assertEqual(entry["durationMs"], 12.5)
+        self.assertEqual(entry["service"], "cpmis-internal")
+        self.assertIn("ts", entry)
+        self.assertEqual(entry["meta"]["password"], "[REDACTED]")
+        self.assertEqual(entry["meta"]["status"], "retry_scheduled")
+
+
+class HealthReadinessTests(unittest.TestCase):
+    def _import_main(self):
+        stub_motor = mock.MagicMock()
+        sys.modules.setdefault("motor", stub_motor)
+        sys.modules.setdefault("motor.motor_asyncio", stub_motor)
+        for mod in ("internal_service.coordinator", "internal_service.db", "internal_service.jobs"):
+            if mod not in sys.modules:
+                try:
+                    __import__(mod)
+                except Exception:
+                    sys.modules[mod] = mock.MagicMock()
+        from internal_service import main  # type: ignore
+        return main
+
+    def test_ready_reports_not_ready_when_mongo_unavailable(self):
+        try:
+            main = self._import_main()
+        except Exception as e:
+            self.skipTest(f"main import unavailable in this env: {e}")
+
+        async def run():
+            with mock.patch.object(main.mongo, "client", None), \
+                 mock.patch.object(main, "coordinator", object()), \
+                 mock.patch.object(main, "jobs", object()):
+                resp = Response()
+                body = await main.ready(resp)
+                return resp.status_code, body
+
+        status_code, body = asyncio.run(run())
+        self.assertEqual(status_code, 503)
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["dependencies"]["mongodb"], "disconnected")
+
+    def test_health_is_liveness_even_when_mongo_unavailable(self):
+        try:
+            main = self._import_main()
+        except Exception as e:
+            self.skipTest(f"main import unavailable in this env: {e}")
+
+        async def run():
+            with mock.patch.object(main.mongo, "client", None):
+                return await main.health()
+
+        body = asyncio.run(run())
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["status"], "alive")
+        self.assertEqual(body["dependencies"]["mongodb"], "disconnected")
+
+
+class JobFailureLoggingTests(unittest.TestCase):
+    def test_fail_job_logs_retry_decision_without_payload_secrets(self):
+        # Import main with motor/db deps stubbed so test runs in minimal envs.
+        stub_motor = mock.MagicMock()
+        sys.modules.setdefault("motor", stub_motor)
+        sys.modules.setdefault("motor.motor_asyncio", stub_motor)
+        # stub heavy deps only if not already importable
+        for mod in ("internal_service.coordinator", "internal_service.db", "internal_service.jobs"):
+            if mod not in sys.modules:
+                try:
+                    __import__(mod)
+                except Exception:
+                    sys.modules[mod] = mock.MagicMock()
+        if "internal_service.main" in sys.modules:
+            main = sys.modules["internal_service.main"]
+        else:
+            try:
+                from internal_service import main  # type: ignore
+            except Exception:
+                # fallback: minimal local check using observability logger directly
+                from internal_service.observability import JsonFormatter
+                stream = io.StringIO()
+                handler = logging.StreamHandler(stream)
+                handler.setFormatter(JsonFormatter())
+                log = logging.getLogger("cpmis.internal.api.test")
+                log.handlers = [handler]
+                log.setLevel(logging.INFO)
+                from internal_service.observability import log_event
+                log_event(log, logging.WARNING, "job.failed", jobId="job_123", jobType="report.monthly-progress", workerId="wrk_1", attempt=2, fencingToken=7, status="retry_scheduled", retryDecision="scheduled")
+                line = json.loads(stream.getvalue().strip().splitlines()[-1])
+                self.assertEqual(line["meta"]["retryDecision"], "scheduled")
+                return
+
+        async def run():
+            fake_store = mock.Mock()
+            fake_store.fail_job = mock.AsyncMock(return_value={
+                "ok": True,
+                "status": "retry_scheduled",
+                "job": {
+                    "jobId": "job_123",
+                    "type": "report.monthly-progress",
+                    "attempt": 2,
+                    "fencingToken": 7,
+                    "status": "retry_scheduled",
+                    "nextRunAt": "2026-01-01T00:00:00Z",
+                },
+            })
+            resp = Response()
+            payload = main.FailJobRequest(
+                workerId="wrk_1",
+                error={"code": "boom", "message": "failed"},
+                retryable=True,
+                retryDelaySeconds=15,
+                fencingToken=7,
+            )
+            with mock.patch.object(main, "get_jobs", return_value=fake_store):
+                stream = io.StringIO()
+                handler = logging.StreamHandler(stream)
+                handler.setFormatter(__import__("internal_service.observability", fromlist=["JsonFormatter"]).JsonFormatter())
+                log = logging.getLogger("cpmis.internal.api")
+                old = log.handlers[:]
+                old_level = log.level
+                log.handlers = [handler]
+                log.setLevel(logging.INFO)
+                try:
+                    body = await main.fail_job("job_123", payload, resp, None)
+                finally:
+                    log.handlers = old
+                    log.level = old_level
+            return body, stream.getvalue()
+
+        body, logs = asyncio.run(run())
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["status"], "retry_scheduled")
+        dumped = json.dumps(body).lower()
+        self.assertNotIn("password", dumped)
+        self.assertNotIn("authorization", dumped)
+        lines = [json.loads(l) for l in logs.splitlines() if l.strip()]
+        fail_logs = [l for l in lines if l.get("event") == "job.failed"]
+        self.assertTrue(fail_logs)
+        entry = fail_logs[-1]
+        self.assertEqual(entry["jobId"], "job_123")
+        self.assertEqual(entry["jobType"], "report.monthly-progress")
+        self.assertEqual(entry["workerId"], "wrk_1")
+        meta = entry.get("meta", {})
+        # attempt/fencingToken/status are promoted to top-level by the formatter; accept either location.
+        self.assertEqual(entry.get("attempt", meta.get("attempt")), 2)
+        self.assertEqual(entry.get("fencingToken", meta.get("fencingToken")), 7)
+        self.assertEqual(meta.get("retryDecision"), "scheduled")
+        self.assertEqual(entry.get("status", meta.get("status")), "retry_scheduled")
+
+
+class WorkerHeartbeatHealthcheckTests(unittest.TestCase):
+    def test_worker_healthcheck_fails_when_heartbeat_missing(self):
+        from internal_service.healthcheck import check_worker
+
+        with mock.patch.dict(os.environ, {"INTERNAL_WORKER_HEALTH_FILE": r"C:\definitely\missing\heartbeat.txt"}, clear=False):
+            rc = check_worker()
+        self.assertEqual(rc, 1)
+
+    def test_worker_healthcheck_fails_when_heartbeat_stale(self):
+        from internal_service.healthcheck import check_worker
+
+        old = (datetime.now(timezone.utc) - timedelta(seconds=999)).isoformat().replace("+00:00", "Z")
+        with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8") as fh:
+            fh.write(old + "\n")
+            name = fh.name
+        try:
+            # mtime is used by healthcheck; make file old via os.utime
+            old_ts = (datetime.now(timezone.utc) - timedelta(seconds=999)).timestamp()
+            os.utime(name, (old_ts, old_ts))
+            with mock.patch.dict(os.environ, {"INTERNAL_WORKER_HEALTH_FILE": name, "INTERNAL_WORKER_HEALTH_MAX_AGE_SECONDS": "30"}, clear=False):
+                rc = check_worker()
+            self.assertEqual(rc, 1)
+        finally:
+            try:
+                os.remove(name)
+            except OSError:
+                pass
+
+    def test_worker_healthcheck_passes_when_heartbeat_fresh(self):
+        from internal_service.healthcheck import check_worker
+
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8") as fh:
+            fh.write(now + "\n")
+            name = fh.name
+        try:
+            with mock.patch.dict(os.environ, {"INTERNAL_WORKER_HEALTH_FILE": name, "INTERNAL_WORKER_HEALTH_MAX_AGE_SECONDS": "90"}, clear=False):
+                rc = check_worker()
+            self.assertEqual(rc, 0)
+        finally:
+            try:
+                os.remove(name)
+            except OSError:
+                pass
+
+
+if __name__ == "__main__":
+    unittest.main()

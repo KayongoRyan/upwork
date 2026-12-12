@@ -167,10 +167,13 @@ const server = app.listen(config.port, () => {
 connectDb()
   .then(async () => {
     const { PORTAL_KEYS, portalDatabaseName } = await import("@/lib/server/mongo.ts");
-    logger.info("mongo.connected", { db: config.mongoDb, uri: config.mongoUri, portals: PORTAL_KEYS.map((p) => ({ portal: p, db: portalDatabaseName(p) })) });
+    logger.info("mongo.connected", {
+      db: config.mongoDb,
+      portalDbs: PORTAL_KEYS.map((p) => ({ portal: p, db: portalDatabaseName(p) })),
+    });
   })
   .catch((error) => {
-    logger.warn("mongo.unavailable", { help: mongoStartupHelp, message: error?.message });
+    logger.warn("mongo.unavailable", { message: error instanceof Error ? error.message : String(error) });
   });
 
 let shuttingDown = false;

@@ -26,7 +26,7 @@ export class InternalServiceError extends Error {
   }
 }
 
-async function request(path, { method = "GET", body, headers = {}, timeoutMs } = {}) {
+async function request(path, { method = "GET", body, headers = {}, timeoutMs, requestId } = {}) {
   const base = config.internalService.url;
   const key = config.internalService.key;
   if (!base) throw new InternalServiceError("Internal service URL is not configured", { status: 503, code: "internal-service-not-configured" });
@@ -42,6 +42,7 @@ async function request(path, { method = "GET", body, headers = {}, timeoutMs } =
         accept: "application/json",
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
         "x-internal-service-key": key,
+        ...(requestId ? { "x-request-id": String(requestId) } : {}),
         ...headers,
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -73,23 +74,23 @@ async function request(path, { method = "GET", body, headers = {}, timeoutMs } =
 }
 
 export const internalService = {
-  health: () => request("/health"),
-  ready: () => request("/ready"),
-  status: () => request("/coordination/status"),
-  listWorkers: () => request("/workers"),
-  registerWorker: (body) => request("/workers/register", { method: "POST", body }),
-  heartbeatWorker: (workerId, body = {}) => request(`/workers/${encodeURIComponent(workerId)}/heartbeat`, { method: "POST", body }),
-  deregisterWorker: (workerId) => request(`/workers/${encodeURIComponent(workerId)}/deregister`, { method: "POST" }),
-  acquireLock: (name, body) => request(`/coordination/locks/${encodeURIComponent(name)}/acquire`, { method: "POST", body }),
-  releaseLock: (name, body) => request(`/coordination/locks/${encodeURIComponent(name)}/release`, { method: "POST", body }),
-  createJob: (body) => request("/jobs", { method: "POST", body }),
-  listJobs: (query = "") => request(`/jobs${query ? `?${query}` : ""}`),
-  getJob: (jobId) => request(`/jobs/${encodeURIComponent(jobId)}`),
-  claimJob: (jobId, body) => request(`/jobs/${encodeURIComponent(jobId)}/claim`, { method: "POST", body }),
-  claimNextJob: (body) => request("/jobs/claim-next", { method: "POST", body }),
-  heartbeatJob: (jobId, body) => request(`/jobs/${encodeURIComponent(jobId)}/heartbeat`, { method: "POST", body }),
-  completeJob: (jobId, body) => request(`/jobs/${encodeURIComponent(jobId)}/complete`, { method: "POST", body }),
-  failJob: (jobId, body) => request(`/jobs/${encodeURIComponent(jobId)}/fail`, { method: "POST", body }),
-  cancelJob: (jobId, body = {}) => request(`/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST", body }),
-  retryJob: (jobId, body = {}) => request(`/jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST", body }),
+  health: (opts = {}) => request("/health", opts),
+  ready: (opts = {}) => request("/ready", opts),
+  status: (opts = {}) => request("/coordination/status", opts),
+  listWorkers: (opts = {}) => request("/workers", opts),
+  registerWorker: (body, opts = {}) => request("/workers/register", { method: "POST", body, ...opts }),
+  heartbeatWorker: (workerId, body = {}, opts = {}) => request(`/workers/${encodeURIComponent(workerId)}/heartbeat`, { method: "POST", body, ...opts }),
+  deregisterWorker: (workerId, opts = {}) => request(`/workers/${encodeURIComponent(workerId)}/deregister`, { method: "POST", ...opts }),
+  acquireLock: (name, body, opts = {}) => request(`/coordination/locks/${encodeURIComponent(name)}/acquire`, { method: "POST", body, ...opts }),
+  releaseLock: (name, body, opts = {}) => request(`/coordination/locks/${encodeURIComponent(name)}/release`, { method: "POST", body, ...opts }),
+  createJob: (body, opts = {}) => request("/jobs", { method: "POST", body, ...opts }),
+  listJobs: (query = "", opts = {}) => request(`/jobs${query ? `?${query}` : ""}`, opts),
+  getJob: (jobId, opts = {}) => request(`/jobs/${encodeURIComponent(jobId)}`, opts),
+  claimJob: (jobId, body, opts = {}) => request(`/jobs/${encodeURIComponent(jobId)}/claim`, { method: "POST", body, ...opts }),
+  claimNextJob: (body, opts = {}) => request("/jobs/claim-next", { method: "POST", body, ...opts }),
+  heartbeatJob: (jobId, body, opts = {}) => request(`/jobs/${encodeURIComponent(jobId)}/heartbeat`, { method: "POST", body, ...opts }),
+  completeJob: (jobId, body, opts = {}) => request(`/jobs/${encodeURIComponent(jobId)}/complete`, { method: "POST", body, ...opts }),
+  failJob: (jobId, body, opts = {}) => request(`/jobs/${encodeURIComponent(jobId)}/fail`, { method: "POST", body, ...opts }),
+  cancelJob: (jobId, body = {}, opts = {}) => request(`/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST", body, ...opts }),
+  retryJob: (jobId, body = {}, opts = {}) => request(`/jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST", body, ...opts }),
 };

@@ -121,6 +121,52 @@ docker compose --env-file .env.docker down -v
 
 Only use `-v` when you intentionally want a clean local reset.
 
+## Observability (Phase 5.1)
+
+### Structured logs
+
+- Node (Express) and Python (FastAPI/worker) emit machine-readable JSON logs to stdout/stderr.
+- Common fields: `ts` (UTC ISO-8601), `level`, `service`, `env`, `event`.
+- Request logs include `requestId`, method/path (sanitized), status, and `durationMs`.
+- Job logs include `jobId`, `jobType`, `workerId`, `attempt`, `fencingToken`, status/failure reason, and retry decision where applicable.
+- Sensitive values are redacted (passwords/OTP codes/tokens/cookies/Authorization/API keys/DB credentials). MongoDB URIs are credential-scrubbed and query params like `token`/`secret` are redacted.
+
+### Request tracing
+
+- Every Express request gets a request ID (`X-Request-Id`). A valid incoming `X-Request-Id` is accepted; invalid/too-long values are ignored and a UUID is generated.
+- The same request ID is returned in the response header and included in API logs.
+- Express propagates `X-Request-Id` to the internal FastAPI service for job/control calls.
+
+### Job tracing
+
+- Inspect job lifecycle in logs by `jobId` (creation/claim/start/heartbeat issues/completion/failure/retry).
+- Worker logs include `jobId`, `jobType`, `workerId`, `attempt`, `fencingToken`, `durationMs`, final status, error code/message (safe), and `retryDecision`.
+- Job payloads/results are not logged raw; only safe metadata is emitted.
+
+### Health and readiness
+
+- Express: `GET /api/v1/health` (liveness/readiness signal; returns 503 when MongoDB is unavailable).
+- FastAPI: `GET /health` (process liveness), `GET /ready` (readiness; checks MongoDB + internal job/coordination readiness).
+- Worker: Docker healthcheck uses a heartbeat file (`INTERNAL_WORKER_HEALTH_FILE`) and marks the container unhealthy when heartbeats become stale.
+- Health responses do not expose secrets or raw infrastructure credentials.
+
+### Investigating failures
+
+```bash
+# service logs
+docker compose --env-file .env.docker logs -f api
+docker compose --env-file .env.docker logs -f internal
+docker compose --env-file .env.docker logs -f worker
+
+# find a request across services (replace ID)
+docker compose --env-file .env.docker logs api internal worker | grep "req-or-uuid-here"
+
+# find a job lifecycle
+docker compose --env-file .env.docker logs api internal worker | grep "job_<id>"
+```
+
+For failed jobs, check the API create/dispatch log, the internal service job state/logs, then the worker `job.started`/`job.failed`/`job.completed` entries for the same `jobId`.
+
 ## Run (local Node.js dev)
 
 Start MongoDB first (the repository ships a local database that keeps its files in

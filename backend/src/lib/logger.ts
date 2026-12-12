@@ -1,28 +1,115 @@
-type LogLevel = "debug" | "info" | "warn" | "error";
+﻿type LogLevel = "debug" | "info" | "warn" | "error";
 
 type LogMeta = Record<string, unknown>;
+
+const SERVICE_NAME = "cpmis-api";
+const REDACTED = "[REDACTED]";
+const SENSITIVE_KEY = /(^|_)(password|passwd|pwd|otp|code|token|secret|api[-_]?key|authorization|cookie|set-cookie|session|csrf|access[-_]?token|refresh[-_]?token|client[-_]?secret|database[-_]?url|mongo(?:db)?[-_]?uri|connection[-_]?string)$/i;
+const SENSITIVE_QUERY_KEY = /token|key|secret|password|otp|code|signature|auth|session|cookie/i;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function sanitizeMongoUri(value: string): string {
+  // Prefer deterministic redaction marker (avoid URL-encoding brackets).
+  if (/mongodb(\+srv)?:\/\//i.test(value)) {
+    return value.replace(/\/\/([^@/\s]+)@/g, "//[REDACTED]@");
+  }
+  try {
+    const url = new URL(value);
+    if (url.username || url.password) {
+      url.username = "";
+      url.password = "";
+      return url.toString().replace("//@", "//[REDACTED]@");
+    }
+    return url.toString();
+  } catch {
+    return value.replace(/\/\/([^@/\s]+)@/g, "//[REDACTED]@");
+  }
+}
+
+export function sanitizeUrl(value: string): string {
+  try {
+    const url = new URL(value, "http://local.invalid");
+    for (const [key] of url.searchParams.entries()) {
+      if (SENSITIVE_QUERY_KEY.test(key)) url.searchParams.set(key, REDACTED);
+    }
+    const sanitized = `${url.pathname}${url.search}${url.hash}`;
+    return value.startsWith("http://") || value.startsWith("https://") ? `${url.origin}${sanitized}` : sanitized;
+  } catch {
+    const [path, query = ""] = value.split("?");
+    if (!query) return value;
+    const params = new URLSearchParams(query);
+    for (const [key] of params.entries()) {
+      if (SENSITIVE_QUERY_KEY.test(key)) params.set(key, REDACTED);
+    }
+    const q = params.toString();
+    return q ? `${path}?${q}` : path;
+  }
+}
+
+export function redactValue(value: unknown, keyHint = "", depth = 0): unknown {
+  if (value == null) return value;
+  if (keyHint && SENSITIVE_KEY.test(keyHint)) return REDACTED;
+  if (typeof value === "string") {
+    if (/mongodb(\+srv)?:\/\//i.test(value) && /\/\/[^@/\s]+@/.test(value)) {
+      return sanitizeMongoUri(value);
+    }
+    if (keyHint && /url|path/i.test(keyHint) && value.includes("?")) {
+      return sanitizeUrl(value);
+    }
+    return value.length > 2048 ? `${value.slice(0, 2048)}…` : value;
+  }
+  if (typeof value === "number" || typeof value === "boolean") return value;
+  if (value instanceof Error) return serializeError(value);
+  if (depth >= 6) return "[Truncated]";
+  if (Array.isArray(value)) return value.slice(0, 50).map((item) => redactValue(item, "", depth + 1));
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = redactValue(v, k, depth + 1);
+    }
+    return out;
+  }
+  return String(value);
+}
 
 function serializeError(error: unknown) {
   if (error instanceof Error) {
     const e = error as unknown as Record<string, unknown>;
-    return {
+    const out: Record<string, unknown> = {
       name: error.name,
-      message: error.message,
+      message: redactValue(error.message, "message"),
       stack: process.env.NODE_ENV === "production" ? undefined : error.stack,
-      ...(typeof e.code === "string" ? { code: e.code } : {}),
-      ...(typeof e.status === "number" ? { status: e.status } : {}),
     };
+    if (typeof e.code === "string") out.code = e.code;
+    if (typeof e.status === "number") out.status = e.status;
+    if (typeof e.cause !== "undefined") out.cause = redactValue(e.cause, "cause", 1);
+    return out;
   }
+  if (isPlainObject(error)) return redactValue(error, "error", 0);
   return { message: String(error) };
 }
 
-function write(level: LogLevel, message: string, meta?: LogMeta) {
-  const entry = {
+function write(level: LogLevel, event: string, meta?: LogMeta) {
+  const safeMeta = (meta ? redactValue(meta) : undefined) as LogMeta | undefined;
+  const requestId = typeof safeMeta?.requestId === "string" ? safeMeta.requestId : undefined;
+  const jobId = typeof safeMeta?.jobId === "string" ? safeMeta.jobId : undefined;
+  const workerId = typeof safeMeta?.workerId === "string" ? safeMeta.workerId : undefined;
+  const durationMs = typeof safeMeta?.durationMs === "number" ? safeMeta.durationMs : undefined;
+  const entry: Record<string, unknown> = {
     ts: new Date().toISOString(),
     level,
-    message,
-    ...(meta ? { meta } : {}),
+    service: SERVICE_NAME,
+    env: process.env.NODE_ENV ?? "development",
+    event,
   };
+  if (requestId) entry.requestId = requestId;
+  if (jobId) entry.jobId = jobId;
+  if (workerId) entry.workerId = workerId;
+  if (durationMs !== undefined) entry.durationMs = durationMs;
+  if (safeMeta && Object.keys(safeMeta).length > 0) entry.meta = safeMeta;
   const line = JSON.stringify(entry);
   if (level === "error") console.error(line);
   else if (level === "warn") console.warn(line);
@@ -30,18 +117,18 @@ function write(level: LogLevel, message: string, meta?: LogMeta) {
 }
 
 export const logger = {
-  debug(message: string, meta?: LogMeta) {
+  debug(event: string, meta?: LogMeta) {
     if (process.env.NODE_ENV === "production") return;
-    write("debug", message, meta);
+    write("debug", event, meta);
   },
-  info(message: string, meta?: LogMeta) {
-    write("info", message, meta);
+  info(event: string, meta?: LogMeta) {
+    write("info", event, meta);
   },
-  warn(message: string, meta?: LogMeta) {
-    write("warn", message, meta);
+  warn(event: string, meta?: LogMeta) {
+    write("warn", event, meta);
   },
-  error(message: string, error?: unknown, meta?: LogMeta) {
-    write("error", message, {
+  error(event: string, error?: unknown, meta?: LogMeta) {
+    write("error", event, {
       ...(meta ?? {}),
       ...(error !== undefined ? { error: serializeError(error) } : {}),
     });

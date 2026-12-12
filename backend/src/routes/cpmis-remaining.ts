@@ -419,7 +419,7 @@ cpmisRemainingRouter.get("/reports/analytics", async (req: Request, res: Respons
         type: "analytics.project",
         payload: { state: scoped, projectId },
         metadata: { source: "express", workflow: "reports.analytics", requestedBy: auth.session.id, requestId: req.requestId, async: true },
-      });
+      }, { requestId: req.requestId });
       res.setHeader("cache-control", "no-store");
       return res.status(result?.deduped ? 200 : 202).json(result);
     } catch (error) {
@@ -575,7 +575,7 @@ cpmisRemainingRouter.get("/reports/predictive", async (req: Request, res: Respon
         type: "analytics.predictive",
         payload: { state: { ...scoped, users: state.users }, projectId },
         metadata: { source: "express", workflow: "reports.predictive", requestedBy: auth.session.id, requestId: req.requestId, async: true },
-      });
+      }, { requestId: req.requestId });
       res.setHeader("cache-control", "no-store");
       return res.status(result?.deduped ? 200 : 202).json(result);
     } catch (error) {
@@ -620,7 +620,7 @@ cpmisRemainingRouter.get("/reports/workbook", async (req: Request, res: Response
         type: "report.project-workbook",
         payload: { state: scoped, projectId, from, to },
         metadata: { source: "express", workflow: "reports.workbook", requestedBy: auth.session.id, requestId: req.requestId, async: true },
-      });
+      }, { requestId: req.requestId });
       res.setHeader("cache-control", "no-store");
       return res.status(result?.deduped ? 200 : 202).json(result);
     } catch (error) {
@@ -744,7 +744,7 @@ cpmisRemainingRouter.get("/reports/monthly-progress", async (req: Request, res: 
         type: "report.monthly-progress",
         payload: { state: scoped, month: monthRaw, projectId },
         metadata: { source: "express", workflow: "reports.monthly-progress", requestedBy: auth.session.id, requestId: req.requestId, async: true },
-      });
+      }, { requestId: req.requestId });
       res.setHeader("cache-control", "no-store");
       return res.status(result?.deduped ? 200 : 202).json(result);
     } catch (error) {

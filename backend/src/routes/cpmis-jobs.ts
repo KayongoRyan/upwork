@@ -89,7 +89,7 @@ cpmisJobsRouter.post("/", async (req: Request, res: Response) => {
       idempotencyKey: typeof req.body?.idempotencyKey === "string" ? req.body.idempotencyKey : undefined,
       runAt: typeof req.body?.runAt === "string" ? req.body.runAt : undefined,
       metadata: { ...(typeof req.body?.metadata === "object" && req.body.metadata ? req.body.metadata : {}), source: "express", requestedBy: auth.session.id, requestId: req.requestId },
-    });
+    }, { requestId: req.requestId });
     res.setHeader("cache-control", "no-store");
     return res.status(result?.deduped ? 200 : 201).json(result);
   } catch (error) {
@@ -178,7 +178,7 @@ cpmisJobsRouter.post("/reports/analytics", async (req: Request, res: Response) =
       payload: { state: scoped, projectId },
       idempotencyKey: typeof req.body?.idempotencyKey === "string" ? req.body.idempotencyKey : undefined,
       metadata: { source: "express", workflow: "reports.analytics", requestedBy: auth.session.id, requestId: req.requestId },
-    });
+    }, { requestId: req.requestId });
     res.setHeader("cache-control", "no-store");
     return res.status(result?.deduped ? 200 : 201).json(result);
   } catch (error) {
@@ -202,7 +202,7 @@ cpmisJobsRouter.post("/reports/predictive", async (req: Request, res: Response) 
       payload: { state: scoped, projectId },
       idempotencyKey: typeof req.body?.idempotencyKey === "string" ? req.body.idempotencyKey : undefined,
       metadata: { source: "express", workflow: "reports.predictive", requestedBy: auth.session.id, requestId: req.requestId },
-    });
+    }, { requestId: req.requestId });
     res.setHeader("cache-control", "no-store");
     return res.status(result?.deduped ? 200 : 201).json(result);
   } catch (error) {
@@ -226,7 +226,7 @@ cpmisJobsRouter.post("/reports/monthly-progress", async (req: Request, res: Resp
       payload: { state: scoped, month, projectId },
       idempotencyKey: typeof req.body?.idempotencyKey === "string" ? req.body.idempotencyKey : undefined,
       metadata: { source: "express", workflow: "reports.monthly-progress", requestedBy: auth.session.id, requestId: req.requestId },
-    });
+    }, { requestId: req.requestId });
     res.setHeader("cache-control", "no-store");
     return res.status(result?.deduped ? 200 : 201).json(result);
   } catch (error) {
@@ -250,7 +250,7 @@ cpmisJobsRouter.post("/reports/workbook", async (req: Request, res: Response) =>
       payload: { state: scoped, projectId, from, to },
       idempotencyKey: typeof req.body?.idempotencyKey === "string" ? req.body.idempotencyKey : undefined,
       metadata: { source: "express", workflow: "reports.workbook", requestedBy: auth.session.id, requestId: req.requestId },
-    });
+    }, { requestId: req.requestId });
     res.setHeader("cache-control", "no-store");
     return res.status(result?.deduped ? 200 : 201).json(result);
   } catch (error) {
@@ -284,7 +284,7 @@ cpmisJobsRouter.post("/boq/parse", async (req: Request, res: Response) => {
       },
       idempotencyKey: typeof req.body?.idempotencyKey === "string" ? req.body.idempotencyKey : undefined,
       metadata: { source: "express", workflow: "boq.parse", requestedBy: auth.session.id, requestId: req.requestId },
-    });
+    }, { requestId: req.requestId });
     res.setHeader("cache-control", "no-store");
     return res.status(result?.deduped ? 200 : 201).json(result);
   } catch (error) {
