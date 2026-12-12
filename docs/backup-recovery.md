@@ -1,10 +1,10 @@
-# Backup and Recovery Procedures
+﻿# Backup and Recovery Procedures
 
 This document defines operational backup and recovery procedures for CPMIS/Vertexa.
 
 ## Scope
 
-Back up and restore all persistent system state:
+Back up and restore all persistent system state together (same backup window/timestamp):
 
 | Component | Location | Notes |
 | --- | --- | --- |
@@ -13,29 +13,30 @@ Back up and restore all persistent system state:
 | SE portal DB | `MONGODB_DB_SE` (default `vertexa_se`) | Engineer reports, notifications, sessions |
 | QS portal DB | `MONGODB_DB_QS` (default `vertexa_qs`) | BOQ, notifications, sessions |
 | Legacy Express DB | `MONGODB_DB` (default `vertexa_cpmis`) | Legacy Express `inquiries` and `notifications` collections used by `backend/src/db.js` |
-| Object storage | `STORAGE_LOCAL_DIR` (default `data/uploads`) when `STORAGE_DRIVER=local` | Document/report files. MongoDB stores metadata and storage keys; files are required for downloads |
-| Environment/config secrets | `.env`, deployment secret manager, API keys, DB credentials | Do **not** commit secrets. Back up through secure secret management |
+| Internal service DB | `INTERNAL_SERVICE_MONGODB_DB` (default `vertexa_internal`) | Internal jobs/worker coordination state |
+| Document/object storage | `STORAGE_LOCAL_DIR` (default `data/uploads`) when `STORAGE_DRIVER=local` | **Required**. MongoDB stores metadata/keys; file bytes live here. Back up together with MongoDB |
+| Environment/config secrets | `.env` / secret manager | Do **not** commit secrets. Back up via secure secret management |
+
+**MongoDB backup alone is not sufficient.** Document metadata and file contents must be recovered together.
 
 ## Recovery Objectives
 
-Set and review these with operations/product owners:
+Set and review with operations/product owners:
 
-- **RPO (Recovery Point Objective)**: maximum acceptable data loss. Recommended: <= 15 minutes for production MongoDB (replica set + PITR/oplog) or <= 24 hours for daily backups.
-- **RTO (Recovery Time Objective)**: maximum acceptable downtime. Recommended: <= 1 hour for application restore in a prepared environment; depends on data size and storage restore.
+- **RPO (Recovery Point Objective)**: max acceptable data loss. Recommended: <= 15 min for production (replica set + PITR/oplog) or <= 24h for daily backups.
+- **RTO (Recovery Time Objective)**: max acceptable downtime. Recommended: <= 1 hour in a prepared environment (depends on size).
 
-Document the actual agreed RPO/RTO in your deployment runbook and verify during drills.
+Document actual agreed RPO/RTO in the deployment runbook and verify during drills.
 
 ## Prerequisites
 
 - MongoDB Database Tools installed: `mongodump`, `mongorestore`.
 - Access to `MONGODB_URI` and target DB names.
-- Access to object storage location (`STORAGE_LOCAL_DIR` or cloud bucket).
-- A secure backup destination with encryption at rest, restricted access, and offsite copy.
+- Access to uploads storage (`STORAGE_LOCAL_DIR` / `uploads_data` volume).
+- Secure backup destination (encrypted at rest/in transit, restricted access, offsite copy).
 - Maintenance window or write-quiesce plan for consistent standalone backups.
 
 ## Environment Variables
-
-From `.env` / `.env.example`:
 
 ```env
 MONGODB_URI=mongodb://127.0.0.1:27017
@@ -44,173 +45,168 @@ MONGODB_DB_PM=vertexa_pm
 MONGODB_DB_SE=vertexa_se
 MONGODB_DB_QS=vertexa_qs
 MONGODB_DB=vertexa_cpmis
+INTERNAL_SERVICE_MONGODB_DB=vertexa_internal
 STORAGE_DRIVER=local
 STORAGE_LOCAL_DIR=data/uploads
+# Optional backup automation
+# BACKUP_REPORT_WEBHOOK_URL=https://... (failure/success JSON POST)
 ```
 
-## MongoDB Backup
+## Backup Procedure (MongoDB + uploads)
 
-### What to back up
+The backup script creates a timestamped backup directory containing:
+- MongoDB dumps for all configured DBs (including `vertexa_internal`)
+- `uploads/` copy (when present)
+- `backup-manifest.json` (redacted URI, DB list, uploads info)
+- `checksums.sha256` (SHA-256 for backup files)
+- `BACKUP_COMPLETE.json` **written only after all dumps/copies/checksums succeed**
 
-Always back up all five databases together for the same backup timestamp:
+### Manual / automated command
 
-- `vertexa_admin`
-- `vertexa_pm`
-- `vertexa_se`
-- `vertexa_qs`
-- `vertexa_cpmis` (legacy Express DB)
+```powershell
+# Dry run (no changes)
+node backend/scripts/backup-mongo.mjs --dry-run
+
+# Real backup (MongoDB + uploads)
+node backend/scripts/backup-mongo.mjs --out backups/cpmis
+
+# Optional retention (safe deletion of old backup sets with completion markers)
+node backend/scripts/backup-mongo.mjs --out backups/cpmis --retain-days 30 --retain-count 30
+
+# Skip uploads only if you intentionally back them up separately (not recommended)
+node backend/scripts/backup-mongo.mjs --out backups/cpmis --no-uploads
+```
 
 ### Recommended schedule
 
 | Environment | Frequency | Retention | Notes |
 | --- | --- | --- | --- |
-| Production | Daily full + optional hourly/incremental/PITR | 30 daily, 12 monthly; per compliance | Prefer managed backup or replica-set PITR |
+| Production | Daily full + optional hourly/PITR | 30 daily, 12 monthly (or compliance) | Prefer managed backup/replica-set PITR; still keep app-level restore drill |
 | Staging | Daily | 7-14 days | Before deployments/migrations |
 | Development | As needed | Short | Before risky schema/data work |
 
-### Backup command (manual)
+### Automated execution and failure reporting
 
-Use the provided script:
+- Schedule with OS scheduler (Windows Task Scheduler / cron) using the same command.
+- Exit code is non-zero on failure.
+- The script writes `backup-last-result.json` in the backup base directory (redacted, no secrets).
+- Optional webhook reporting: set `BACKUP_REPORT_WEBHOOK_URL` (or pass `--report-webhook <url>`). The script POSTs a JSON status payload (ok/error, timestamp, redacted target, DB list).
+- Monitor scheduler/job logs and alert on non-zero exit / missing recent `BACKUP_COMPLETE.json`.
 
-```powershell
-# Dry run - shows commands and target paths
-node backend/scripts/backup-mongo.mjs --dry-run
+Example (Windows Task Scheduler action):
+- Program: `node`
+- Args: `backend/scripts/backup-mongo.mjs --out backups/cpmis --retain-days 30`
+- Start in: `C:\dev\upwork`
 
-# Real backup
-node backend/scripts/backup-mongo.mjs --out backups/mongo
+Example (cron):
+```bash
+cd /srv/cpmis && /usr/bin/node backend/scripts/backup-mongo.mjs --out /srv/cpmis/backups/cpmis --retain-days 30 >> /var/log/cpmis-backup.log 2>&1
 ```
 
-Equivalent raw `mongodump` commands:
+## Backup Verification
+
+Run verification after every backup (and in scheduled automation):
 
 ```powershell
-$ts = Get-Date -Format "yyyyMMdd-HHmmss"
-$out = "backups/mongo/$ts"
-mongodump --uri "$env:MONGODB_URI" --db "$env:MONGODB_DB_ADMIN" --out "$out"
-mongodump --uri "$env:MONGODB_URI" --db "$env:MONGODB_DB_PM" --out "$out"
-mongodump --uri "$env:MONGODB_URI" --db "$env:MONGODB_DB_SE" --out "$out"
-mongodump --uri "$env:MONGODB_URI" --db "$env:MONGODB_DB_QS" --out "$out"
-mongodump --uri "$env:MONGODB_URI" --db "$env:MONGODB_DB" --out "$out"
+node backend/scripts/verify-backup.mjs --from backups/cpmis/<timestamp>
 ```
 
-### Consistency notes
+Verification checks:
+- `BACKUP_COMPLETE.json` exists (backup completed fully)
+- `backup-manifest.json` exists
+- expected DB dump directories exist
+- `uploads/` exists when manifest says uploads were copied
+- `checksums.sha256` entries verify (SHA-256)
 
-- **Standalone MongoDB**: `mongodump` is not atomic across multiple databases. Schedule during low traffic or stop application writes during backup. For strict consistency, use a replica set and snapshot/PITR strategy.
-- **Replica set / Atlas**: prefer snapshot/PITR/managed backup. Ensure oplog coverage meets RPO.
-- **Transactions**: CPMIS uses multi-document transactions when MongoDB supports them (replica set). Standalone falls back to ordered bulk writes. Backups should capture all related DBs from the same window.
-
-### Backup storage and security
-
-- Encrypt backup files at rest and in transit.
-- Store offsite / in a separate failure domain.
-- Restrict access to backup operators and incident responders.
-- Do not store `.env` secrets in plaintext backup artifacts. Use a secret manager or encrypted vault.
-- Record backup timestamp, operator, source URI target (redacted), DB list, checksum, and storage location.
+A backup without a valid completion marker and passing checksum verification is **not trusted** for restore.
 
 ## Object Storage Backup
 
 ### Local driver (`STORAGE_DRIVER=local`)
 
-Files are stored under `STORAGE_LOCAL_DIR` (default `data/uploads`). Keys are stored in MongoDB document revisions and `vertexa_admin.files` metadata.
+Files are stored under `STORAGE_LOCAL_DIR` (default `data/uploads`). In Docker, this is the `uploads_data` volume mounted at `/app/data/uploads`.
 
-Backup procedure:
-
-1. Create MongoDB backup first (or in same controlled window).
-2. Copy `STORAGE_LOCAL_DIR` to backup storage preserving relative paths.
-3. Record backup timestamp and checksum/manifests.
-
-Example PowerShell copy:
-
-```powershell
-$ts = Get-Date -Format "yyyyMMdd-HHmmss"
-$src = "data/uploads"
-$dst = "backups/uploads/$ts"
-New-Item -ItemType Directory -Force -Path $dst | Out-Null
-Copy-Item -Path "$src\*" -Destination $dst -Recurse -Force
-```
-
-For large volumes, use `robocopy`, filesystem snapshot, or storage-native backup.
+The backup script copies uploads into the backup set (`uploads/`). For very large volumes, use a filesystem snapshot/`robocopy`/storage-native backup, but keep the same timestamp and record the artifact in the manifest.
 
 ### S3/cloud driver (future)
 
-If `STORAGE_DRIVER` is moved to S3/object storage:
-
-- Enable bucket versioning.
-- Enable server-side encryption and lifecycle policies.
+- Enable bucket versioning + encryption + lifecycle policies.
 - Use cross-region replication or backup vault per RPO/RTO.
-- Back up bucket configuration/IAM/policies as infrastructure-as-code.
+- Back up bucket configuration/IAM/policies as IaC.
+- Ensure MongoDB metadata backup and object backup are point-in-time aligned.
 
-## Restore Procedures
+## Restore Procedure (MongoDB + uploads)
 
 ### Before restore
 
-1. Declare incident / maintenance window. Stop writes from CPMIS apps and background jobs.
-2. Identify target backup timestamp and verify artifact integrity.
+1. Declare incident/maintenance window. Stop writes (stop API/frontend/worker or put in maintenance mode).
+2. Identify target backup timestamp and **verify it first**.
 3. Confirm target environment and DB names. **Never restore into the wrong environment.**
 4. Take a safety backup/snapshot of current state before destructive restore.
-5. Ensure schema/code compatibility (see below).
+5. Ensure schema/code compatibility.
 
-### MongoDB restore
+### Verify backup before restore
 
-Use the provided script:
+```powershell
+node backend/scripts/verify-backup.mjs --from backups/cpmis/<timestamp>
+```
+
+### Restore command
 
 ```powershell
 # Dry run
-node backend/scripts/restore-mongo.mjs --from backups/mongo/<timestamp> --dry-run
+node backend/scripts/restore-mongo.mjs --from backups/cpmis/<timestamp> --dry-run
 
 # Destructive restore (requires explicit confirmation)
-node backend/scripts/restore-mongo.mjs --from backups/mongo/<timestamp> --drop --confirm RESTORE
+node backend/scripts/restore-mongo.mjs --from backups/cpmis/<timestamp> --drop --confirm RESTORE
 ```
 
-Raw `mongorestore` example:
+The restore script refuses to run (unless dry-run) when `BACKUP_COMPLETE.json` is missing. It restores all DBs from the manifest and restores `uploads/` to `STORAGE_LOCAL_DIR` (unless `--skip-uploads`).
 
-```powershell
-$backup = "backups/mongo/<timestamp>"
-mongorestore --uri "$env:MONGODB_URI" --drop --nsInclude "$env:MONGODB_DB_ADMIN.*" --dir "$backup"
-mongorestore --uri "$env:MONGODB_URI" --drop --nsInclude "$env:MONGODB_DB_PM.*" --dir "$backup"
-mongorestore --uri "$env:MONGODB_URI" --drop --nsInclude "$env:MONGODB_DB_SE.*" --dir "$backup"
-mongorestore --uri "$env:MONGODB_URI" --drop --nsInclude "$env:MONGODB_DB_QS.*" --dir "$backup"
-mongorestore --uri "$env:MONGODB_URI" --drop --nsInclude "$env:MONGODB_DB.*" --dir "$backup"
-```
+### Docker/volume notes
 
-Restore notes:
+- For Docker deployments, restore MongoDB against the Mongo service (use the correct `MONGODB_URI` / compose network context).
+- Restore uploads into the `uploads_data` volume mount (`/app/data/uploads`) or restore the volume from a filesystem snapshot taken at the same time.
+- Restart services after restore: `docker compose --env-file .env.docker restart api internal worker frontend`.
 
-- `--drop` replaces existing collections before restore. Use only with confirmed backup and target.
-- Restore all five DBs from the same backup set.
-- If using MongoDB Atlas/managed restore, follow provider PITR/snapshot restore and update connection strings as needed.
+## Restore Drill (required)
 
-### Object storage restore
+Perform at least quarterly in staging and before production go-live.
 
-1. Restore file objects to the configured `STORAGE_LOCAL_DIR` (or bucket) for the same timestamp as MongoDB backup.
-2. Preserve key paths exactly; document metadata stores object keys.
-3. Verify file permissions and that the service account can read files.
+### Isolated test-environment drill
 
-### Environment/secret restore
-
-- Restore `.env`/secrets from secure vault/secret manager, not from ad hoc files.
-- Rotate secrets if compromise is suspected.
-- Confirm `NODE_ENV=production`, `OTP_DEMO_FALLBACK=false`, CORS, API keys, Mongo URI, and storage config.
+1. **Prepare isolated environment** (never production): a separate MongoDB instance/replica set and a separate uploads directory/volume.
+2. **Seed/identify source backup**: take a fresh backup from staging (or sanitized prod copy) using `backup-mongo.mjs`.
+3. **Verify backup**: `node backend/scripts/verify-backup.mjs --from <backup>`.
+4. **Restore into isolated target**:
+   - Point `MONGODB_URI` to isolated MongoDB.
+   - Point `STORAGE_LOCAL_DIR` to an empty isolated uploads directory.
+   - Run `node backend/scripts/restore-mongo.mjs --from <backup> --drop --confirm RESTORE`.
+5. **Start app against isolated target** (separate ports/env). Do not point to production.
+6. **Run verification checklist** (below) and record results (timestamp, backup ID, operator, pass/fail, RPO/RTO observed).
+7. **Clean up** isolated environment.
 
 ## Schema Migration / Version Compatibility
 
 - CPMIS stores schema version in `vertexa_admin.meta` document `_id: "schema"`.
 - Current schema version is defined by `CURRENT_SCHEMA_VERSION` in `lib/server/portal-store.ts`.
 - On startup, `runMigrations()` applies pending migrations and updates schema version.
-- Restore compatibility rules:
+- Restore rules:
   - **Preferred**: restore DB backup to same app version it was taken from, then deploy newer app version and let migrations run.
   - **Supported**: restore older backup to newer app only if migrations are backward-compatible and tested.
-  - **Avoid**: restoring newer-schema backup into older app version. This can cause validation/query incompatibilities.
-- Before production restore, verify migration history and test restore in staging.
+  - **Avoid**: restoring newer-schema backup into older app version.
 
 ## Restore Verification Checklist
 
 After restore, verify before reopening traffic:
 
-- [ ] App starts cleanly; `/api/v1/health` returns `ok:true` and MongoDB connected.
-- [ ] All five DBs present with expected collections/count sanity checks.
+- [ ] Backup verification command passed for the restored artifact.
+- [ ] App starts cleanly; `/api/v1/health` returns liveness and `/api/v1/health/ready` returns ready (MongoDB connected).
+- [ ] All expected DBs present (`vertexa_admin`, `vertexa_pm`, `vertexa_se`, `vertexa_qs`, `vertexa_cpmis`, `vertexa_internal`) with sanity checks.
 - [ ] `vertexa_admin.meta` contains expected `schema` version.
 - [ ] Admin/PM/SE/QS sign-in works for known accounts.
 - [ ] Project/document/task/report records load in affected portals.
-- [ ] Document download works for representative files (`/api/documents/file?...`).
+- [ ] Document download works for representative files (metadata + file bytes from uploads).
 - [ ] Recent records around backup timestamp are present (within RPO).
 - [ ] No unexpected validation/migration errors in logs.
 - [ ] Write smoke test: create/update/delete a non-critical record in staging or controlled prod check.
@@ -221,15 +217,15 @@ After restore, verify before reopening traffic:
 2. **Assess**: classify outage (app, DB, storage, network, corruption, accidental deletion, security incident).
 3. **Contain**: stop writes, disable affected routes if needed, preserve evidence/logs/snapshots.
 4. **Communicate**: notify stakeholders with impact, ETA, and next update time.
-5. **Recover**: restore from latest known good backup set (MongoDB + object storage + secrets/config as needed).
+5. **Recover**: restore latest known good backup set (MongoDB + uploads + secrets/config as needed) into the correct environment.
 6. **Verify**: run restore verification checklist.
 7. **Reopen**: gradually restore traffic; monitor errors, latency, and data integrity.
 8. **Postmortem**: document root cause, data loss window, RPO/RTO achieved, corrective actions.
 
 ## Operational Checks
 
-- Test backup restore quarterly in staging (minimum).
-- Monitor backup job success/failure and alert on failure.
-- Periodically verify backup artifact integrity/checksums.
+- Test backup restore quarterly in staging (minimum) and record drill results.
+- Monitor backup job success/failure (exit code, `backup-last-result.json`, webhook) and alert on failure.
+- Verify backup artifact integrity/checksums (`verify-backup.mjs`).
 - Review retention, encryption, and access controls.
 - Update this document when DB names, storage drivers, schema strategy, or deployment topology change.
