@@ -177,32 +177,34 @@ connectDb()
   });
 
 let shuttingDown = false;
-async function shutdown(signal = "signal") {
+async function shutdown(signal = "signal", exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
-  logger.info("server.shutdown.start", { signal });
+  logger.info("server.shutdown.start", { signal, exitCode });
   const force = setTimeout(() => {
-    logger.error("server.shutdown.timeout", { signal });
+    logger.error("server.shutdown.timeout", { signal, exitCode });
     process.exit(1);
   }, 10_000);
   force.unref?.();
   server.close(async () => {
     try {
       await closeDb();
-      logger.info("server.shutdown.complete", { signal });
-      process.exit(0);
+      logger.info("server.shutdown.complete", { signal, exitCode });
+      process.exit(exitCode);
     } catch (error) {
-      logger.error("server.shutdown.error", error, { signal });
+      logger.error("server.shutdown.error", error, { signal, exitCode: 1 });
       process.exit(1);
     }
   });
 }
 
-process.on("SIGINT", () => void shutdown("SIGINT"));
-process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT", 0));
+process.on("SIGTERM", () => void shutdown("SIGTERM", 0));
 process.on("unhandledRejection", (reason) => {
   logger.error("process.unhandled_rejection", reason);
+  void shutdown("unhandledRejection", 1);
 });
 process.on("uncaughtException", (error) => {
   logger.error("process.uncaught_exception", error);
+  void shutdown("uncaughtException", 1);
 });
