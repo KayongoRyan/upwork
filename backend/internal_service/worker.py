@@ -152,9 +152,11 @@ class WorkerRunner:
         job_type = str(job.get("type") or "")
         attempt = job.get("attempt")
         fencing_token = job.get("fencingToken")
+        meta = job.get("metadata") if isinstance(job.get("metadata"), dict) else {}
+        request_id = meta.get("requestId") or meta.get("apiRequestId")
         handler = self.registry.get(job_type)
         started = time.perf_counter()
-        log_event(log, logging.INFO, "job.started", jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token)
+        log_event(log, logging.INFO, "job.started", requestId=request_id, jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token)
         # Mark worker active at job start; ongoing liveness is refreshed by hb_loop on successful job heartbeats.
         self._touch_heartbeat_file()
         if handler is None:
@@ -167,7 +169,7 @@ class WorkerRunner:
             )
             duration_ms = round((time.perf_counter() - started) * 1000, 2)
             final = (result or {}).get("job") or {}
-            log_event(log, logging.ERROR, "job.failed", jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token, durationMs=duration_ms, status=(result or {}).get("status") or final.get("status") or "failed", errorCode="unsupported-job-type", retryable=False, retryDecision="none")
+            log_event(log, logging.ERROR, "job.failed", requestId=request_id, jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token, durationMs=duration_ms, status=(result or {}).get("status") or final.get("status") or "failed", errorCode="unsupported-job-type", retryable=False, retryDecision="none")
             return
 
         stop_hb = asyncio.Event()
@@ -184,7 +186,7 @@ class WorkerRunner:
                 try:
                     hb = await self.jobs.heartbeat_job(job_id, worker_id=self.worker_id, fencing_token=fencing_token)
                     if not hb.get("ok"):
-                        log_event(log, logging.WARNING, "job.heartbeat_rejected", jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token, error=hb.get("error"))
+                        log_event(log, logging.WARNING, "job.heartbeat_rejected", requestId=request_id, jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token, error=hb.get("error"))
                         stop_hb.set()
                         return
                     # Reflect actual worker activity: only touch liveness file after a successful
@@ -192,7 +194,7 @@ class WorkerRunner:
                     # handler that prevents heartbeats from succeeding will go stale.
                     self._touch_heartbeat_file()
                 except Exception:
-                    log_event(log, logging.WARNING, "job.heartbeat_error", jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token)
+                    log_event(log, logging.WARNING, "job.heartbeat_error", requestId=request_id, jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token)
 
         hb_task = asyncio.create_task(hb_loop())
         try:
@@ -204,9 +206,9 @@ class WorkerRunner:
             complete = await self.jobs.complete_job(job_id, worker_id=self.worker_id, result=result_payload, fencing_token=fencing_token)
             duration_ms = round((time.perf_counter() - started) * 1000, 2)
             if not complete.get("ok"):
-                log_event(log, logging.WARNING, "job.complete_rejected", jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token, durationMs=duration_ms, error=complete.get("error"))
+                log_event(log, logging.WARNING, "job.complete_rejected", requestId=request_id, jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token, durationMs=duration_ms, error=complete.get("error"))
                 return
-            log_event(log, logging.INFO, "job.completed", jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token, durationMs=duration_ms, status="succeeded", retryDecision="none")
+            log_event(log, logging.INFO, "job.completed", requestId=request_id, jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token, durationMs=duration_ms, status="succeeded", retryDecision="none")
         except asyncio.CancelledError:
             stop_hb.set()
             try:
@@ -236,6 +238,7 @@ class WorkerRunner:
                 log,
                 logging.WARNING if retry_decision == "scheduled" else logging.ERROR,
                 "job.failed",
+                requestId=request_id,
                 jobId=job_id,
                 jobType=job_type,
                 workerId=self.worker_id,
@@ -244,7 +247,7 @@ class WorkerRunner:
                 durationMs=duration_ms,
                 status=final_status,
                 errorCode=err["code"],
-                errorMessage=err["message"],
+                # Do not log unrestricted error messages; errorCode + status carry safe diagnostics.
                 retryable=retryable,
                 retryDecision=retry_decision,
                 retryAt=str(((fail or {}).get("job") or {}).get("nextRunAt")) if ((fail or {}).get("job") or {}).get("nextRunAt") else None,

@@ -404,7 +404,8 @@ async def claim_next_job(payload: ClaimNextJobRequest, _: None = Depends(require
     result = await get_jobs().claim_next_job(worker_id=payload.workerId, job_types=payload.types or None, lease_seconds=payload.leaseSeconds)
     job = (result or {}).get("job")
     if job:
-        log_event(logger, logging.INFO, "job.claimed", jobId=job.get("jobId"), jobType=job.get("type"), workerId=payload.workerId, attempt=job.get("attempt"), fencingToken=job.get("fencingToken"))
+        req_id = (job.get("metadata") or {}).get("requestId") or (job.get("metadata") or {}).get("apiRequestId")
+        log_event(logger, logging.INFO, "job.claimed", requestId=req_id, jobId=job.get("jobId"), jobType=job.get("type"), workerId=payload.workerId, attempt=job.get("attempt"), fencingToken=job.get("fencingToken"))
     return result
 
 
@@ -414,7 +415,8 @@ async def claim_job(job_id: str, payload: ClaimJobRequest, response: Response, _
     if not result.get("ok"):
         return _job_error_response(result, response)
     job = result.get("job") or {}
-    log_event(logger, logging.INFO, "job.claimed", jobId=job.get("jobId"), jobType=job.get("type"), workerId=payload.workerId, attempt=job.get("attempt"), fencingToken=job.get("fencingToken"))
+    req_id = (job.get("metadata") or {}).get("requestId") or (job.get("metadata") or {}).get("apiRequestId")
+    log_event(logger, logging.INFO, "job.claimed", requestId=req_id, jobId=job.get("jobId"), jobType=job.get("type"), workerId=payload.workerId, attempt=job.get("attempt"), fencingToken=job.get("fencingToken"))
     return result
 
 
@@ -434,7 +436,8 @@ async def complete_job(job_id: str, payload: CompleteJobRequest, response: Respo
     if not result.get("ok"):
         return _job_error_response(result, response)
     job = result.get("job") or {}
-    log_event(logger, logging.INFO, "job.completed", jobId=job.get("jobId"), jobType=job.get("type"), workerId=payload.workerId, attempt=job.get("attempt"), fencingToken=payload.fencingToken, status=job.get("status"))
+    req_id = (job.get("metadata") or {}).get("requestId") or (job.get("metadata") or {}).get("apiRequestId")
+    log_event(logger, logging.INFO, "job.completed", requestId=req_id, jobId=job.get("jobId"), jobType=job.get("type"), workerId=payload.workerId, attempt=job.get("attempt"), fencingToken=payload.fencingToken, status=job.get("status"))
     return result
 
 
@@ -452,10 +455,12 @@ async def fail_job(job_id: str, payload: FailJobRequest, response: Response, _: 
         return _job_error_response(result, response)
     job = result.get("job") or {}
     final_status = result.get("status") or job.get("status")
+    req_id = (job.get("metadata") or {}).get("requestId") or (job.get("metadata") or {}).get("apiRequestId")
     log_event(
         logger,
         logging.WARN if final_status == "retry_scheduled" else logging.ERROR,
         "job.failed",
+        requestId=req_id,
         jobId=job.get("jobId"),
         jobType=job.get("type"),
         workerId=payload.workerId,
@@ -465,7 +470,6 @@ async def fail_job(job_id: str, payload: FailJobRequest, response: Response, _: 
         retryable=bool(payload.retryable),
         retryDecision="scheduled" if final_status == "retry_scheduled" else "none",
         errorCode=(payload.error or {}).get("code"),
-        errorMessage=(payload.error or {}).get("message"),
         retryAt=str(job.get("nextRunAt")) if job.get("nextRunAt") else None,
     )
     return result
@@ -477,7 +481,8 @@ async def cancel_job(job_id: str, response: Response, payload: CancelJobRequest 
     if not result.get("ok"):
         return _job_error_response(result, response)
     job = result.get("job") or {}
-    log_event(logger, logging.INFO, "job.cancelled", jobId=job.get("jobId"), jobType=job.get("type"), status=job.get("status"), reason=(payload.reason if payload else None))
+    req_id = (job.get("metadata") or {}).get("requestId") or (job.get("metadata") or {}).get("apiRequestId")
+    log_event(logger, logging.INFO, "job.cancelled", requestId=req_id, jobId=job.get("jobId"), jobType=job.get("type"), status=job.get("status"), reasonProvided=bool(payload and payload.reason))
     return result
 
 
@@ -487,5 +492,6 @@ async def retry_job(job_id: str, response: Response, _: None = Depends(require_i
     if not result.get("ok"):
         return _job_error_response(result, response)
     job = result.get("job") or {}
-    log_event(logger, logging.INFO, "job.retry_requested", jobId=job.get("jobId"), jobType=job.get("type"), status=job.get("status"))
+    req_id = (job.get("metadata") or {}).get("requestId") or (job.get("metadata") or {}).get("apiRequestId")
+    log_event(logger, logging.INFO, "job.retry_requested", requestId=req_id, jobId=job.get("jobId"), jobType=job.get("type"), status=job.get("status"))
     return result
