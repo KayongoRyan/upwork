@@ -4,7 +4,19 @@ import { ensureDb, mongoStartupHelp } from "../db.js";
 
 export const healthRouter = Router();
 
-healthRouter.get("/", async (req, res) => {
+// Liveness: process is running and can respond. No dependency checks.
+healthRouter.get("/", (req, res) => {
+  res.json({
+    ok: true,
+    service: "vertexa-cpmis-api",
+    apiVersion: config.apiVersion,
+    status: "alive",
+    requestId: req.requestId,
+  });
+});
+
+// Readiness: safe to accept traffic/work that depends on MongoDB.
+healthRouter.get("/ready", async (req, res) => {
   try {
     const database = await ensureDb();
     await database.command({ ping: 1 });
@@ -12,7 +24,8 @@ healthRouter.get("/", async (req, res) => {
       ok: true,
       service: "vertexa-cpmis-api",
       apiVersion: config.apiVersion,
-      mongodb: "connected",
+      status: "ready",
+      dependencies: { mongodb: "connected" },
       database: config.mongoDb,
       requestId: req.requestId,
     });
@@ -22,7 +35,8 @@ healthRouter.get("/", async (req, res) => {
       error: "mongodb_unavailable",
       service: "vertexa-cpmis-api",
       apiVersion: config.apiVersion,
-      mongodb: "disconnected",
+      status: "not-ready",
+      dependencies: { mongodb: "disconnected" },
       ...(config.isProduction ? {} : { help: mongoStartupHelp }),
       requestId: req.requestId,
     });

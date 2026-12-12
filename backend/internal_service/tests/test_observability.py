@@ -181,13 +181,15 @@ class HealthReadinessTests(unittest.TestCase):
             self.skipTest(f"main import unavailable in this env: {e}")
 
         async def run():
+            # No mongo client and no dependency probe should be required.
             with mock.patch.object(main.mongo, "client", None):
                 return await main.health()
 
         body = asyncio.run(run())
         self.assertTrue(body["ok"])
         self.assertEqual(body["status"], "alive")
-        self.assertEqual(body["dependencies"]["mongodb"], "disconnected")
+        # Liveness is process-only: no dependency status required.
+        self.assertNotIn("dependencies", body)
 
 
 class JobFailureLoggingTests(unittest.TestCase):
@@ -283,6 +285,20 @@ class JobFailureLoggingTests(unittest.TestCase):
 
 
 class WorkerHeartbeatHealthcheckTests(unittest.TestCase):
+    def test_worker_runner_touches_heartbeat_file(self):
+        # Proves the worker has an explicit heartbeat-file touch mechanism (used by Docker healthcheck).
+        from internal_service.worker import WorkerRunner
+
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "worker-heartbeat")
+            runner = WorkerRunner(heartbeat_file=path)
+            self.assertFalse(os.path.exists(path))
+            runner._touch_heartbeat_file()
+            self.assertTrue(os.path.exists(path))
+            from internal_service.healthcheck import check_worker
+            with mock.patch.dict(os.environ, {"INTERNAL_WORKER_HEALTH_FILE": path, "INTERNAL_WORKER_HEALTH_MAX_AGE_SECONDS": "90"}, clear=False):
+                self.assertEqual(check_worker(), 0)
+
     def test_worker_healthcheck_fails_when_heartbeat_missing(self):
         from internal_service.healthcheck import check_worker
 
@@ -309,6 +325,24 @@ class WorkerHeartbeatHealthcheckTests(unittest.TestCase):
                 os.remove(name)
             except OSError:
                 pass
+
+    def test_unresponsive_worker_becomes_unhealthy_when_heartbeats_stop(self):
+        # Simulates a genuinely unresponsive/stuck worker: no heartbeat file updates happen,
+        # so Docker healthcheck fails once max age is exceeded.
+        from internal_service.healthcheck import check_worker
+        from internal_service.worker import WorkerRunner
+
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "worker-heartbeat")
+            runner = WorkerRunner(heartbeat_file=path)
+            runner._touch_heartbeat_file()
+            with mock.patch.dict(os.environ, {"INTERNAL_WORKER_HEALTH_FILE": path, "INTERNAL_WORKER_HEALTH_MAX_AGE_SECONDS": "90"}, clear=False):
+                self.assertEqual(check_worker(), 0)
+            # Simulate no further heartbeats (stuck handler / blocked loop).
+            stale_ts = (datetime.now(timezone.utc) - timedelta(seconds=120)).timestamp()
+            os.utime(path, (stale_ts, stale_ts))
+            with mock.patch.dict(os.environ, {"INTERNAL_WORKER_HEALTH_FILE": path, "INTERNAL_WORKER_HEALTH_MAX_AGE_SECONDS": "90"}, clear=False):
+                self.assertEqual(check_worker(), 1)
 
     def test_worker_healthcheck_passes_when_heartbeat_fresh(self):
         from internal_service.healthcheck import check_worker

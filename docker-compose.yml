@@ -82,7 +82,7 @@ services:
           "CMD",
           "node",
           "-e",
-          "fetch('http://127.0.0.1:4000/api/v1/health').then(async (r)=>{ if(!r.ok) process.exit(1); const b=await r.json().catch(()=>null); process.exit(b && b.ok ? 0 : 1); }).catch(()=>process.exit(1))"
+          "fetch('http://127.0.0.1:4000/api/v1/health/ready').then(async (r)=>{ if(!r.ok) process.exit(1); const b=await r.json().catch(()=>null); process.exit(b && b.ok ? 0 : 1); }).catch(()=>process.exit(1))"
         ]
       interval: 15s
       timeout: 5s
