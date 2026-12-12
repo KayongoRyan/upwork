@@ -1,0 +1,170 @@
+﻿name: cpmis
+
+services:
+  mongo:
+    image: mongo:8.0
+    container_name: cpmis-mongo
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+      - mongo_config:/data/configdb
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand({ ping: 1 }).ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - cpmis-net
+
+  mongo-init:
+    image: mongo:8.0
+    container_name: cpmis-mongo-init
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      MONGO_REPLICA_SET: rs0
+      MONGO_REPLICA_HOST: mongo:27017
+    volumes:
+      - ./docker/mongo/init-replica.mjs:/docker/mongo/init-replica.mjs:ro
+    command: ["mongosh", "--host", "mongo:27017", "--file", "/docker/mongo/init-replica.mjs"]
+    restart: "no"
+    networks:
+      - cpmis-net
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: cpmis-api:phase2
+    container_name: cpmis-api
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+      internal:
+        condition: service_started
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      MONGODB_URI: mongodb://mongo:27017/?replicaSet=rs0
+      MONGODB_DB: vertexa_cpmis
+      MONGODB_DB_ADMIN: vertexa_admin
+      MONGODB_DB_PM: vertexa_pm
+      MONGODB_DB_SE: vertexa_se
+      MONGODB_DB_QS: vertexa_qs
+      INTERNAL_SERVICE_URL: http://internal:4010
+      VERTEXA_API_URL: http://api:4000
+    ports:
+      - "4000:4000"
+    volumes:
+      - uploads_data:/app/data/uploads
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - cpmis-net
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: cpmis-web:phase2
+    container_name: cpmis-web
+    depends_on:
+      api:
+        condition: service_started
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      CPMIS_BIND_HOST: 0.0.0.0
+      VERTEXA_API_URL: http://api:4000
+      CPMIS_API_URL: http://api:4000
+    ports:
+      - "3000:3000"
+      - "3001:3001"
+      - "3002:3002"
+      - "3003:3003"
+      - "3030:3030"
+    volumes:
+      - uploads_data:/app/data/uploads
+    restart: unless-stopped
+    networks:
+      - cpmis-net
+
+  internal:
+    build:
+      context: .
+      dockerfile: backend/internal_service/Dockerfile
+    image: cpmis-internal:phase3
+    container_name: cpmis-internal
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      INTERNAL_SERVICE_HOST: 0.0.0.0
+      INTERNAL_SERVICE_PORT: 4010
+      INTERNAL_SERVICE_MONGODB_URI: mongodb://mongo:27017/?replicaSet=rs0
+      INTERNAL_SERVICE_MONGODB_DB: vertexa_internal
+      INTERNAL_SERVICE_HEALTHCHECK_MODE: fastapi
+    expose:
+      - "4010"
+    restart: unless-stopped
+    networks:
+      - cpmis-net
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/internal_service/Dockerfile
+    image: cpmis-internal:phase3
+    container_name: cpmis-worker
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+      internal:
+        condition: service_started
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      INTERNAL_SERVICE_MONGODB_URI: mongodb://mongo:27017/?replicaSet=rs0
+      INTERNAL_SERVICE_MONGODB_DB: vertexa_internal
+      INTERNAL_SERVICE_HEALTHCHECK_MODE: worker
+      INTERNAL_WORKER_HEALTH_FILE: /tmp/worker-heartbeat
+      INTERNAL_WORKER_HEALTH_MAX_AGE_SECONDS: 90
+    command: ["python", "-m", "internal_service.worker"]
+    healthcheck:
+      test: ["CMD-SHELL", "INTERNAL_SERVICE_HEALTHCHECK_MODE=worker INTERNAL_WORKER_HEALTH_FILE=/tmp/worker-heartbeat python -m internal_service.healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - cpmis-net
+
+volumes:
+  mongo_data:
+  mongo_config:
+  uploads_data:
+
+networks:
+  cpmis-net:
+    driver: bridge
