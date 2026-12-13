@@ -19,9 +19,15 @@ SENSITIVE_KEY = re.compile(
 )
 SENSITIVE_QUERY_KEY = re.compile(r"token|key|secret|password|otp|code|signature|auth|session|cookie|credential|email|phone|mobile|reset|verification", re.IGNORECASE)
 SENSITIVE_FREEFORM = re.compile(
-    r"(?P<key>(?:password|passwd|pwd|otp|token|secret|api[-_]?key|authorization|cookie|session|access[-_]?token|refresh[-_]?token|client[-_]?secret|credential|email|phone|phone[-_]?number|mobile|reset[-_]?code|verification[-_]?code|one[-_]?time[-_]?code))\s*[:=]\s*(?P<val>[^\s,;]+)",
+    r"['\"]?(?<![A-Za-z0-9_])"
+    r"(?P<key>(?:password|passwd|pwd|otp|token|secret|api[-_]?key|authorization|cookie|set-cookie|session|csrf|access[-_]?token|refresh[-_]?token|client[-_]?secret|credential|email|phone|phone[-_]?number|mobile|reset[-_]?code|verification[-_]?code|one[-_]?time[-_]?code))"
+    r"(?:['\"])?\s*[:=]\s*['\"]?(?:.*?)(?:['\"])?(?=\s*(?:[,;}\]\n]|$))",
     re.IGNORECASE,
 )
+# URLs/paths inside freeform text (third-party errors, formatted args) may carry
+# credentials or PII in query strings/fragments. Default-safe: keep the base only.
+QUERY_URL = re.compile(r"(?:https?://|/)[^\s'\"<>]*[?#][^\s'\"<>]*")
+MAX_LOG_MESSAGE = 4096
 
 
 def utc_now_iso() -> str:
@@ -58,8 +64,20 @@ def sanitize_url_path(value: str) -> str:
 
 
 def sanitize_freeform_text(value: str) -> str:
-    text = sanitize_mongo_uri(value) if "mongodb" in value.lower() else value
+    text = value or ""
+    if "mongodb" in text.lower():
+        text = sanitize_mongo_uri(text)
+    text = QUERY_URL.sub(lambda m: sanitize_url_path(m.group(0)), text)
     return SENSITIVE_FREEFORM.sub(lambda m: f"{m.group('key')}={REDACTED}", text)
+
+
+def sanitize_log_message(value: Any, limit: int = MAX_LOG_MESSAGE) -> str:
+    """Redact secrets/PII from a fully formatted log message (including %-args)."""
+    if value is None:
+        return ""
+    text = value if isinstance(value, str) else str(value)
+    text = sanitize_freeform_text(text)
+    return text if len(text) <= limit else text[:limit] + "…"
 
 
 def redact_value(value: Any, key_hint: str = "", depth: int = 0) -> Any:
@@ -87,7 +105,26 @@ def redact_value(value: Any, key_hint: str = "", depth: int = 0) -> Any:
     return str(value)
 
 
+_PROMOTED_FIELDS = ("requestId", "jobId", "workerId", "durationMs", "jobType", "attempt", "fencingToken", "status")
+
+_RESERVED_RECORD_ATTRS = frozenset({
+    "name", "msg", "args", "levelname", "levelno", "pathname", "filename", "module",
+    "exc_info", "exc_text", "stack_info", "lineno", "funcName", "created", "msecs",
+    "relativeCreated", "thread", "threadName", "processName", "process", "message",
+    "asctime", "taskName", "event", "service", "meta", *_PROMOTED_FIELDS,
+})
+
+
 class JsonFormatter(logging.Formatter):
+    @staticmethod
+    def _extra_meta(record: logging.LogRecord) -> dict[str, Any]:
+        """Collect third-party/extra record attributes so they can be redacted."""
+        return {
+            key: value
+            for key, value in record.__dict__.items()
+            if key not in _RESERVED_RECORD_ATTRS
+        }
+
     def format(self, record: logging.LogRecord) -> str:
         entry: dict[str, Any] = {
             "ts": utc_now_iso(),
@@ -97,40 +134,79 @@ class JsonFormatter(logging.Formatter):
             "event": getattr(record, "event", record.name),
         }
         # common correlation fields
-        for key in ("requestId", "jobId", "workerId", "durationMs", "jobType", "attempt", "fencingToken", "status"):
+        for key in _PROMOTED_FIELDS:
             val = getattr(record, key, None)
             if val is not None:
                 entry[key] = val
-        message = record.getMessage()
+        # record.getMessage() applies %-formatting, so sanitize the final message
+        # (this covers both our logs and third-party formatted log messages).
+        try:
+            raw_message = record.getMessage()
+        except Exception:
+            # Never let a malformed third-party log record crash the handler.
+            raw_message = f"{record.msg} {record.args}"
+        message = sanitize_log_message(raw_message)
         if message and message != entry["event"]:
             entry["message"] = message
-        meta = getattr(record, "meta", None)
-        if isinstance(meta, dict) and meta:
-            entry["meta"] = redact_value(meta)
+        meta: dict[str, Any] = {}
+        record_meta = getattr(record, "meta", None)
+        if isinstance(record_meta, dict) and record_meta:
+            meta.update(redact_value(record_meta))
+        for key, value in self._extra_meta(record).items():
+            meta.setdefault(key, redact_value(value, key))
+        if meta:
+            entry["meta"] = meta
+        stack_info = getattr(record, "stack_info", None)
+        if stack_info:
+            entry["stack"] = sanitize_log_message(stack_info)
         if record.exc_info:
             exc_type = record.exc_info[0].__name__ if record.exc_info[0] else "Exception"
             exc_msg = str(record.exc_info[1]) if record.exc_info[1] is not None else ""
             entry["error"] = {
                 "type": exc_type,
-                "message": sanitize_freeform_text(str(redact_value(exc_msg, "message"))),
+                "message": sanitize_log_message(str(redact_value(exc_msg, "message"))),
             }
             if not config.IS_PRODUCTION:
                 stack = self.formatException(record.exc_info)
-                entry["error"]["stack"] = sanitize_freeform_text(str(redact_value(stack, "stack")))
+                entry["error"]["stack"] = sanitize_log_message(str(redact_value(stack, "stack")))
         return json.dumps(entry, ensure_ascii=False, default=str)
+
+
+def _close_handlers(logger: logging.Logger) -> None:
+    for existing in list(logger.handlers):
+        try:
+            existing.close()
+        except Exception:
+            pass
+    logger.handlers = []
 
 
 def configure_json_logging(service_name: str | None = None) -> None:
     root = logging.getLogger()
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(JsonFormatter())
-    root.handlers = [handler]
+    _close_handlers(root)
+    root.addHandler(handler)
     root.setLevel(logging.DEBUG if not config.IS_PRODUCTION else logging.INFO)
-    # quiet noisy libs a bit
-    logging.getLogger("uvicorn.access").handlers = [handler]
-    logging.getLogger("uvicorn.access").propagate = False
-    logging.getLogger("uvicorn.error").handlers = [handler]
-    logging.getLogger("uvicorn.error").propagate = False
+
+    # Third-party libraries sometimes install their own handlers/formatters before or
+    # during startup, which would bypass the JSON redaction formatter. Normalize any
+    # handlers that already exist so all records flow through JsonFormatter.
+    # Uvicorn access lines include client IPs and raw query strings; our request
+    # middleware emits structured route-template logs instead. Create the logger even
+    # if uvicorn has not initialized yet so it can never emit unsanitized access lines.
+    access_logger = logging.getLogger("uvicorn.access")
+    access_logger.handlers = []
+    access_logger.propagate = False
+    access_logger.disabled = True
+    for name, candidate in list(logging.Logger.manager.loggerDict.items()):
+        if not isinstance(candidate, logging.Logger):
+            continue
+        if candidate is access_logger:
+            continue
+        if candidate.handlers:
+            _close_handlers(candidate)
+            candidate.propagate = True
     if service_name:
         # store for formatters that read config.SERVICE_NAME at import time; config is static but this keeps intent clear.
         pass
