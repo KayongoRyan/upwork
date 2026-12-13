@@ -94,6 +94,117 @@ class ObservabilityTests(unittest.TestCase):
         self.assertEqual(entry["meta"]["password"], "[REDACTED]")
         self.assertEqual(entry["meta"]["status"], "retry_scheduled")
 
+    def test_json_formatter_sanitizes_formatted_message_args(self):
+        from internal_service.observability import JsonFormatter
+
+        record = logging.LogRecord(
+            name="cpmis.internal.api",
+            level=logging.WARNING,
+            pathname=__file__,
+            lineno=1,
+            msg="login failed url=%s password=%s token=%s email=%s",
+            args=(
+                "https://app.example.com/callback?code=xyz&state=1",
+                "hunter2",
+                "abc123",
+                "a@b.com",
+            ),
+            exc_info=None,
+        )
+        entry = json.loads(JsonFormatter().format(record))
+        dumped = json.dumps(entry)
+        for secret in ("hunter2", "abc123", "a@b.com", "code=xyz", "state=1"):
+            self.assertNotIn(secret, dumped)
+        self.assertIn("[REDACTED]", entry["message"])
+        self.assertIn("https://app.example.com/callback", entry["message"])
+
+    def test_sanitize_freeform_text_handles_multiword_and_quoted_secrets(self):
+        from internal_service.observability import sanitize_freeform_text
+
+        text = sanitize_freeform_text(
+            'Authorization: Bearer abc.def.ghi, {"password": "hunter2", "safe": "ok"}'
+        )
+        self.assertNotIn("abc.def.ghi", text)
+        self.assertNotIn("hunter2", text)
+        self.assertIn("[REDACTED]", text)
+        self.assertIn('"safe": "ok"', text)
+
+    def test_json_formatter_sanitizes_dict_style_message_args(self):
+        from internal_service.observability import JsonFormatter
+
+        record = logging.LogRecord(
+            name="cpmis.internal.api",
+            level=logging.WARNING,
+            pathname=__file__,
+            lineno=1,
+            msg="payload %s",
+            args=({"password": "hunter2", "email": "a@b.com", "status": "queued"},),
+            exc_info=None,
+        )
+        entry = json.loads(JsonFormatter().format(record))
+        dumped = json.dumps(entry)
+        self.assertNotIn("hunter2", dumped)
+        self.assertNotIn("a@b.com", dumped)
+        self.assertIn("[REDACTED]", entry["message"])
+        self.assertIn("queued", entry["message"])
+
+    def test_json_formatter_sanitizes_third_party_messages_and_extra_fields(self):
+        from internal_service.observability import JsonFormatter
+
+        record = logging.LogRecord(
+            name="pymongo.connection",
+            level=logging.ERROR,
+            pathname=__file__,
+            lineno=1,
+            msg="connection failed: %s token=%s",
+            args=(
+                "mongodb://admin:supersecret@mongo:27017/db?authSource=admin",
+                "abc123",
+            ),
+            exc_info=None,
+        )
+        record.password = "hunter2"
+        record.context = {"email": "a@b.com", "attempt": 2}
+        entry = json.loads(JsonFormatter().format(record))
+        dumped = json.dumps(entry)
+        for secret in ("supersecret", "admin:supersecret", "abc123", "hunter2", "a@b.com", "authSource"):
+            self.assertNotIn(secret, dumped)
+        self.assertEqual(entry["event"], "pymongo.connection")
+        self.assertEqual(entry["meta"]["password"], "[REDACTED]")
+        self.assertEqual(entry["meta"]["context"]["email"], "[REDACTED]")
+        self.assertEqual(entry["meta"]["context"]["attempt"], 2)
+
+    def test_configure_json_logging_routes_third_party_handlers(self):
+        from internal_service.observability import JsonFormatter, configure_json_logging
+
+        root = logging.getLogger()
+        third = logging.getLogger("thirdparty.test.bypass")
+        access = logging.getLogger("uvicorn.access")
+        saved_root_handlers = root.handlers[:]
+        saved_root_level = root.level
+        saved_third = (third.handlers[:], third.propagate, third.disabled)
+        saved_access = (access.handlers[:], access.propagate, access.disabled)
+        bypass = logging.StreamHandler(io.StringIO())
+        bypass.setFormatter(logging.Formatter("%(message)s"))
+        third.handlers = [bypass]
+        third.propagate = False
+        access.handlers = [logging.StreamHandler(io.StringIO())]
+        access.propagate = False
+        access.disabled = False
+        try:
+            configure_json_logging("cpmis-internal")
+            self.assertEqual(third.handlers, [])
+            self.assertTrue(third.propagate)
+            self.assertEqual(access.handlers, [])
+            self.assertFalse(access.propagate)
+            self.assertTrue(access.disabled)
+            self.assertTrue(any(isinstance(h.formatter, JsonFormatter) for h in root.handlers))
+        finally:
+            root.handlers = saved_root_handlers
+            root.setLevel(saved_root_level)
+            third.handlers, third.propagate, third.disabled = saved_third
+            access.handlers, access.propagate, access.disabled = saved_access
+
     def test_json_formatter_redacts_exception_message_and_stack(self):
         from internal_service.observability import JsonFormatter
 

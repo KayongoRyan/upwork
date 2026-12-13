@@ -78,6 +78,9 @@ All endpoints except `GET /health` and `GET /ready` require `X-Internal-Service-
 ## Observability
 
 - Logs are structured JSON (`ts`, `level`, `service`, `env`, `event`, and context fields).
+- All Python log records, including third-party library loggers (uvicorn, pymongo/motor, asyncio, etc.), are routed through the same JSON formatter. Fully formatted messages (including `%`-style arguments) and extra record fields are sanitized for secrets/PII before output.
+- URL query strings/fragments in messages are dropped by default; MongoDB credentials are redacted.
+- Uvicorn access logs are disabled because they include client IPs and raw query strings; the request middleware emits structured route-template request logs instead.
 - `X-Request-Id` is accepted when safe (or generated) and returned on responses; request logs include sanitized paths (sensitive query params redacted).
 - Job/worker logs include safe IDs (`jobId`, `jobType`, `workerId`, `attempt`, `fencingToken`) and status/duration/retry decision. Job payloads/results and secrets are not logged.
 - Worker healthcheck mode (`INTERNAL_SERVICE_HEALTHCHECK_MODE=worker`) uses `INTERNAL_WORKER_HEALTH_FILE` freshness (`INTERNAL_WORKER_HEALTH_MAX_AGE_SECONDS`) to detect stale workers.
