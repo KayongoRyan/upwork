@@ -269,6 +269,9 @@ npm run backup:mongo -- --dry-run
 # Backup
 npm run backup:mongo -- --out backups/mongo
 
+# Verify backup artifact (restore also runs this automatically)
+node backend/scripts/verify-backup.mjs --from backups/mongo/<timestamp>
+
 # Dry-run restore
 npm run restore:mongo -- --from backups/mongo/<timestamp> --dry-run
 
@@ -276,4 +279,4 @@ npm run restore:mongo -- --from backups/mongo/<timestamp> --dry-run
 npm run restore:mongo -- --from backups/mongo/<timestamp> --drop --confirm RESTORE
 ```
 
-Always verify restores with `/api/v1/health`, auth smoke tests, and document download checks before reopening traffic.
+Restore refuses to run (including `--dry-run`) unless the backup passes verification: completion marker, manifest, all dump directories, recorded uploads, and matching SHA-256 checksums. Always verify restores with `/api/v1/health`, auth smoke tests, and document download checks before reopening traffic.

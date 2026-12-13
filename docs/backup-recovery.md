@@ -118,7 +118,7 @@ Verification checks:
 - `uploads/` exists when manifest says uploads were copied
 - `checksums.sha256` entries verify (SHA-256)
 
-A backup without a valid completion marker and passing checksum verification is **not trusted** for restore.
+A backup without a valid completion marker and passing checksum verification is **not trusted** for restore. `restore-mongo.mjs` runs this same verification automatically and refuses to restore (including `--dry-run`) when it fails.
 
 ## Object Storage Backup
 
@@ -161,7 +161,7 @@ node backend/scripts/restore-mongo.mjs --from backups/cpmis/<timestamp> --dry-ru
 node backend/scripts/restore-mongo.mjs --from backups/cpmis/<timestamp> --drop --confirm RESTORE
 ```
 
-The restore script refuses to run (unless dry-run) when `BACKUP_COMPLETE.json` is missing. It restores all DBs from the manifest and restores `uploads/` to `STORAGE_LOCAL_DIR` (unless `--skip-uploads`).
+The restore script verifies the backup before any restore operation, including `--dry-run`: it requires `BACKUP_COMPLETE.json`, `backup-manifest.json`, all DB dump directories, `uploads/` when the manifest records it, and matching `checksums.sha256` entries. If verification fails it exits non-zero and performs no restore; there is no bypass flag. It then restores all DBs from the manifest and restores `uploads/` to `STORAGE_LOCAL_DIR` (unless `--skip-uploads`).
 
 ### Docker/volume notes
 
