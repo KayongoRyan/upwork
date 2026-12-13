@@ -15,6 +15,7 @@ from . import config
 from .coordinator import WorkerCoordinator
 from .db import mongo
 from .jobs import JobStore
+from .metrics import metrics_content_type, metrics_payload, observe_http_request, route_template
 from .observability import configure_json_logging, log_event, new_request_id, normalize_request_id, sanitize_url_path
 
 configure_json_logging(config.SERVICE_NAME)
@@ -98,6 +99,15 @@ def require_internal_key(x_internal_service_key: str | None = Header(default=Non
     if not expected:
         # Dev convenience: allow when key not configured. Production should set key.
         return
+    if not x_internal_service_key or not hmac.compare_digest(expected, x_internal_service_key):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail={"ok": False, "error": "unauthorized"})
+
+
+def require_metrics_key(x_internal_service_key: str | None = Header(default=None, alias="X-Internal-Service-Key")) -> None:
+    """Metrics are private: fail closed if no key is configured, otherwise require it."""
+    expected = config.INTERNAL_SERVICE_KEY
+    if not expected:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail={"ok": False, "error": "metrics-auth-not-configured"})
     if not x_internal_service_key or not hmac.compare_digest(expected, x_internal_service_key):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail={"ok": False, "error": "unauthorized"})
 
@@ -186,7 +196,14 @@ async def request_context_middleware(request: Request, call_next):
     try:
         response = await call_next(request)
     except Exception:
-        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        duration_seconds = time.perf_counter() - started
+        duration_ms = round(duration_seconds * 1000, 2)
+        observe_http_request(
+            method=request.method,
+            route=route_template(request.scope),
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            duration_seconds=duration_seconds,
+        )
         log_event(
             logger,
             logging.ERROR,
@@ -197,7 +214,14 @@ async def request_context_middleware(request: Request, call_next):
             durationMs=duration_ms,
         )
         raise
-    duration_ms = round((time.perf_counter() - started) * 1000, 2)
+    duration_seconds = time.perf_counter() - started
+    duration_ms = round(duration_seconds * 1000, 2)
+    observe_http_request(
+        method=request.method,
+        route=route_template(request.scope),
+        status=response.status_code,
+        duration_seconds=duration_seconds,
+    )
     response.headers["X-Request-Id"] = request_id
     log_event(
         logger,
@@ -267,6 +291,13 @@ async def ready(response: Response) -> dict[str, Any]:
         },
         "workers": {"registered": worker_count, "online": online_workers},
     }
+
+
+@app.get("/metrics")
+async def metrics(_: None = Depends(require_metrics_key)) -> Response:
+    # Private Prometheus scrape endpoint. Mounted only on the internal service;
+    # the public frontend never proxies this path.
+    return Response(content=metrics_payload(), media_type=metrics_content_type())
 
 
 @app.get("/coordination/status")

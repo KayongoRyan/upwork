@@ -11,7 +11,9 @@ import { cpmisJobsRouter } from "./routes/cpmis-jobs.ts";
 import { healthRouter } from "./routes/health.js";
 import { inquiriesRouter } from "./routes/inquiries.js";
 import { notificationsRouter } from "./routes/notifications.js";
+import { metricsRouter } from "./routes/metrics.js";
 import { logger } from "./lib/logger.ts";
+import { metricsMiddleware } from "./lib/metrics.js";
 import { createShutdown, registerProcessHandlers } from "./lib/lifecycle.js";
 
 // Express 4 does not catch rejected async route handlers. Wrap them so errors reach the global handler.
@@ -55,6 +57,8 @@ for (const method of ["get", "post", "put", "patch", "delete", "all", "use"]) {
 app.set("trust proxy", config.trustProxy);
 app.disable("x-powered-by");
 app.use(requestContext);
+// Observe every request (including 404/error responses) with bounded labels.
+app.use(metricsMiddleware);
 app.use(
   cors({
     origin: config.corsOrigins,
@@ -105,6 +109,8 @@ v1.use("/cpmis/business", requireDb, businessRouter);
 v1.use("/cpmis", requireDb, cpmisRemainingRouter);
 
 app.use(config.apiBasePath, v1);
+// Private Prometheus scrape endpoint (not proxied by the frontend).
+app.use(metricsRouter);
 
 app.use((req, res) => {
   res.status(404).json({
