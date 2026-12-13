@@ -4,6 +4,46 @@ const { parse } = require("node:url");
 const dev = process.argv.includes("--dev");
 process.env.NODE_ENV = dev ? "development" : "production";
 
+// Keep these redaction rules aligned with backend/src/lib/logger.ts.
+const REDACTED = "[REDACTED]";
+const SENSITIVE_FREEFORM = /(\b(?:password|passwd|pwd|otp|token|secret|api[-_]?key|authorization|cookie|session|access[-_]?token|refresh[-_]?token|client[-_]?secret|credential|email|phone|mobile|reset[-_]?code|verification[-_]?code|one[-_]?time[-_]?code)\b(?:["'])?\s*[:=]\s*)["']?(.+?)["']?(?=\s*(?:[,;}\]\n]|$))/gi;
+const QUERY_URL = /(?<![A-Za-z0-9_:/])(?:https?:\/\/|\/)[^\s'"<>]*[?#][^\s'"<>]*/g;
+
+function sanitizeUrl(value) {
+  const text = String(value ?? "");
+  try {
+    const url = new URL(text, "http://local.invalid");
+    return /^https?:\/\//i.test(text) ? `${url.origin}${url.pathname}` : url.pathname;
+  } catch {
+    return text.split("?")[0].split("#")[0];
+  }
+}
+
+function sanitizeText(value) {
+  let text = String(value ?? "");
+  if (/mongodb(\+srv)?:\/\//i.test(text)) {
+    text = text.replace(/\/\/([^@/\s]+)@/g, "//[REDACTED]@");
+    text = text.replace(/(mongodb(?:\+srv)?:\/\/[^\s?#]*)[?#][^\s]*/gi, "$1");
+  }
+  text = text.replace(QUERY_URL, (match) => sanitizeUrl(match));
+  return text.replace(SENSITIVE_FREEFORM, (_m, key) => `${key}${REDACTED}`);
+}
+
+function sanitizeStack(value) {
+  if (!value) return undefined;
+  const out = sanitizeText(value);
+  return out.length > 8192 ? `${out.slice(0, 8192)}…` : out;
+}
+
+function logError(label, error, extra) {
+  const payload = {
+    ...(extra ?? {}),
+    message: sanitizeText(error?.message ?? error),
+  };
+  if (dev && error?.stack) payload.stack = sanitizeStack(error.stack);
+  console.error(label, payload);
+}
+
 const next = require("next");
 
 // Preferred ports. Keep the ids and homes in sync with lib/portals.ts.
@@ -66,15 +106,15 @@ async function shutdown(signal = "signal") {
   try {
     if (typeof app.close === "function") await app.close();
   } catch (error) {
-    console.error("[server] app close error", error);
+    logError("[server] app close error", error);
   }
   clearTimeout(force);
   console.log("[server] shutdown complete");
   process.exit(0);
 }
 
-process.on("unhandledRejection", (err) => console.error("[server] unhandledRejection", err?.message, err?.stack));
-process.on("uncaughtException", (err) => console.error("[server] uncaughtException", err?.message, err?.stack));
+process.on("unhandledRejection", (err) => logError("[server] unhandledRejection", err));
+process.on("uncaughtException", (err) => logError("[server] uncaughtException", err));
 process.on("SIGINT", () => void shutdown("SIGINT"));
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
@@ -90,12 +130,10 @@ function createPortalServer(upgrade) {
       if (!res.writableFinished) req.destroy();
     });
     Promise.resolve(handle(req, res, parse(req.url, true))).catch((error) => {
-      console.error("[server] request handler error", {
+      logError("[server] request handler error", error, {
         method: req.method,
-        url: req.url,
+        url: sanitizeUrl(req.url || ""),
         host: req.headers.host,
-        message: error?.message,
-        stack: error?.stack,
       });
       if (!res.headersSent && !res.writableEnded) {
         res.statusCode = 500;
@@ -149,7 +187,7 @@ function bindPortal(portal, upgrade, attempt) {
         bindPortal(portal, upgrade, attempt + 1);
         return;
       }
-      console.error(error);
+      logError(`${portal.label}  server error`, error);
     });
     server.listen(port, explicitHost, () => announce(portal, port));
     return;
@@ -165,14 +203,14 @@ function bindPortal(portal, upgrade, attempt) {
       bindPortal(portal, upgrade, attempt + 1);
       return;
     }
-    console.error(error);
+    logError(`${portal.label}  server error`, error);
   });
   v4.listen(port, loopbackHost, () => announce(portal, port));
 
   const v6 = createPortalServer(upgrade);
   v6.on("error", (error) => {
     if (error.code === "EADDRINUSE" || error.code === "EAFNOSUPPORT" || error.code === "EADDRNOTAVAIL") return;
-    console.error(error);
+    logError(`${portal.label}  server error`, error);
   });
   v6.listen(port, "::1");
 }
