@@ -35,7 +35,8 @@ const corsOrigins = parseCsv(
 );
 
 const apiKey = process.env.VERTEXA_API_KEY?.trim() || process.env.API_KEY?.trim() || (isProduction ? "" : "dev-vertexa-api-key");
-const internalServiceKey = process.env.INTERNAL_SERVICE_KEY?.trim() || (isProduction ? "" : "dev-internal-service-key");
+const internalServiceKeyEnv = process.env.INTERNAL_SERVICE_KEY?.trim() || "";
+const internalServiceKey = internalServiceKeyEnv || (isProduction ? "" : "dev-internal-service-key");
 
 export const config = {
   nodeEnv,
@@ -52,6 +53,8 @@ export const config = {
   internalService: {
     url: (process.env.INTERNAL_SERVICE_URL?.trim() || "http://127.0.0.1:4010").replace(/\/+$/, ""),
     key: internalServiceKey,
+    /** True only when INTERNAL_SERVICE_KEY is explicitly set (not a dev fallback). */
+    keyConfigured: Boolean(internalServiceKeyEnv),
     timeoutMs: parseNumber(process.env.INTERNAL_SERVICE_TIMEOUT_MS, 10_000),
   },
   /** Supabase Auth email OTP delivery for portal signup. */

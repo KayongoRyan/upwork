@@ -23,7 +23,10 @@ function readMetricsCredential(req) {
  * configured the endpoint fails closed rather than exposing metrics unauthenticated.
  */
 export function metricsAuthorization(req) {
-  if (!config.internalService.key) {
+  // Fail closed unless INTERNAL_SERVICE_KEY is explicitly configured.
+  // (A development fallback may exist for other internal-service calls, but
+  // Prometheus scrape auth must not silently rely on an absent env var.)
+  if (!config.internalService.keyConfigured || !config.internalService.key) {
     return { ok: false, status: 503, error: "metrics-auth-not-configured" };
   }
   const provided = readMetricsCredential(req);
