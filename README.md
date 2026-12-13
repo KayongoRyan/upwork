@@ -59,11 +59,12 @@ The app enforces its own 10-minute challenge expiry and 60-second resend throttl
 
 ## Run with Docker (Compose)
 
-This runs the full local stack as containers (no app redesign): `frontend` (Next.js custom 5-port server), `api` (Express), `internal` (FastAPI), `worker` (Python worker, same image as `internal`), and `mongo` (single-node replica set).
+This runs the full local stack as containers (no app redesign): `frontend` (Next.js custom 5-port server), `api` (Express), `internal` (FastAPI), `worker` (Python worker, same image as `internal`), `mongo` (single-node replica set), and `prometheus` (metrics scraper, localhost UI only).
 
 ### Prerequisites
 - Docker Desktop / Docker Engine with Docker Compose v2 (`docker compose`)
 - A local `.env.docker` file (do not commit secrets)
+- A local Prometheus scrape secret file (do not commit secrets)
 
 ### Environment setup
 Create your local Docker env file from the example:
@@ -73,6 +74,15 @@ Copy-Item .env.docker.example .env.docker
 ```
 
 Edit `.env.docker` as needed. For local Docker, keep `NODE_ENV=development` (default in the example) so production-only startup validation is not accidentally activated. The example uses safe development placeholders (including shared `VERTEXA_API_KEY` / `INTERNAL_SERVICE_KEY`) and Docker service hostnames (`mongo`, `api`, `internal`).
+
+Create the local Prometheus metrics-scrape secret (must match `INTERNAL_SERVICE_KEY` in `.env.docker`):
+
+```powershell
+New-Item -ItemType Directory -Force -Path secrets | Out-Null
+Set-Content -Path secrets/internal_service_key -Value '<same-value-as-INTERNAL_SERVICE_KEY>' -NoNewline
+```
+
+`secrets/` is gitignored. Docker Compose/Prometheus will fail if this file is missing (no unauthenticated fallback).
 
 ### Build and start
 ```bash
@@ -108,9 +118,12 @@ docker compose --env-file .env.docker restart worker
 
 The frontend BFF reaches Express via `CPMIS_API_URL=http://api:4000` on the Docker network. The Express API is published to localhost only for debugging (`127.0.0.1:4000`), MongoDB is bound to localhost only (`127.0.0.1:27017`), and the Python FastAPI internal service is not published to the host.
 
+Prometheus UI (localhost only): http://localhost:9090 (targets: http://localhost:9090/targets). Prometheus runs on the private `backend-net` and scrapes API/internal/worker metrics; it is not exposed publicly.
+
 ### Persistent volumes
 - `mongo_data` / `mongo_config`: MongoDB replica-set data/config (persists across container restarts/recreates).
 - `uploads_data`: local document uploads mounted at `/app/data/uploads` (persists across API/frontend container recreation).
+- `prometheus_data`: Prometheus TSDB data (persists across Prometheus container restarts/recreates).
 
 ### Reset local MongoDB data (destructive)
 This deletes local Docker MongoDB data (all portal DBs and internal DB state) and uploaded-file volume data if you remove volumes.
@@ -166,6 +179,17 @@ docker compose --env-file .env.docker logs api internal worker | grep "job_<id>"
 ```
 
 For failed jobs, check the API create/dispatch log, the internal service job state/logs, then the worker `job.started`/`job.failed`/`job.completed` entries for the same `jobId`.
+
+## Metrics (Phase 5.2)
+
+Prometheus-format application metrics are implemented (bounded labels only; no user IDs/request IDs/job IDs/emails/raw paths/secrets in labels).
+
+- **Express API**: `GET /metrics` (private, not under `/api/v1`, not exposed via frontend). Requires `X-Internal-Service-Key` or `Authorization: Bearer <INTERNAL_SERVICE_KEY>`; returns `503` when `INTERNAL_SERVICE_KEY` is not explicitly configured, `401` when missing/invalid.
+- **FastAPI internal service**: `GET /metrics` (private). Same auth behavior (fails closed when key not configured).
+- **Worker**: private Prometheus listener on `INTERNAL_WORKER_METRICS_PORT` (default `4020`), backend-network only in Docker (no business API).
+- **Prometheus (Docker Compose)**: scrapes `api:4000/metrics`, `internal:4010/metrics`, `worker:4020/metrics` every 15s (`docker/prometheus/prometheus.yml`). UI is localhost-only (`127.0.0.1:9090`).
+
+See [`docs/metrics.md`](docs/metrics.md) for the metric catalog, auth/secret setup, PromQL examples, and troubleshooting.
 
 ## Run (local Node.js dev)
 
