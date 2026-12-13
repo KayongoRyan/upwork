@@ -195,7 +195,12 @@ services:
       INTERNAL_SERVICE_HEALTHCHECK_MODE: worker
       INTERNAL_WORKER_HEALTH_FILE: /tmp/worker-heartbeat
       INTERNAL_WORKER_HEALTH_MAX_AGE_SECONDS: 90
+      # Private Prometheus scrape endpoint, reachable only on the backend network.
+      INTERNAL_WORKER_METRICS_HOST: 0.0.0.0
+      INTERNAL_WORKER_METRICS_PORT: 4020
     command: ["python", "-m", "internal_service.worker"]
+    expose:
+      - "4020"
     healthcheck:
       test:
         [

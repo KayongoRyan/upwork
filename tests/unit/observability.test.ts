@@ -95,18 +95,21 @@ describe("request context", () => {
 
 describe("structured logger", () => {
   const originalEnv = process.env.NODE_ENV;
+  const setNodeEnv = (value: string | undefined) => {
+    (process.env as Record<string, string | undefined>).NODE_ENV = value;
+  };
   let spy: any;
   let errorSpy: any;
 
   beforeEach(() => {
-    process.env.NODE_ENV = "development";
+    setNodeEnv("development");
     spy = vi.spyOn(console, "log").mockImplementation(() => {});
     errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
   });
   afterEach(() => {
     spy.mockRestore();
     errorSpy.mockRestore();
-    process.env.NODE_ENV = originalEnv;
+    setNodeEnv(originalEnv);
   });
 
   it("emits machine-readable JSON with required fields and redaction", () => {
@@ -160,7 +163,7 @@ describe("structured logger", () => {
   });
 
   it("omits error stacks in production", () => {
-    process.env.NODE_ENV = "production";
+    setNodeEnv("production");
     logger.error("test.failure", new Error("password=hunter2"));
 
     expect(errorSpy).toHaveBeenCalledOnce();

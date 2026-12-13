@@ -11,7 +11,10 @@ import { cpmisJobsRouter } from "./routes/cpmis-jobs.ts";
 import { healthRouter } from "./routes/health.js";
 import { inquiriesRouter } from "./routes/inquiries.js";
 import { notificationsRouter } from "./routes/notifications.js";
+import { metricsRouter } from "./routes/metrics.js";
 import { logger } from "./lib/logger.ts";
+import { metricsMiddleware } from "./lib/metrics.js";
+import { createShutdown, registerProcessHandlers } from "./lib/lifecycle.js";
 
 // Express 4 does not catch rejected async route handlers. Wrap them so errors reach the global handler.
 function wrapAsync(fn) {
@@ -54,6 +57,8 @@ for (const method of ["get", "post", "put", "patch", "delete", "all", "use"]) {
 app.set("trust proxy", config.trustProxy);
 app.disable("x-powered-by");
 app.use(requestContext);
+// Observe every request (including 404/error responses) with bounded labels.
+app.use(metricsMiddleware);
 app.use(
   cors({
     origin: config.corsOrigins,
@@ -104,6 +109,8 @@ v1.use("/cpmis/business", requireDb, businessRouter);
 v1.use("/cpmis", requireDb, cpmisRemainingRouter);
 
 app.use(config.apiBasePath, v1);
+// Private Prometheus scrape endpoint (not proxied by the frontend).
+app.use(metricsRouter);
 
 app.use((req, res) => {
   res.status(404).json({
@@ -176,35 +183,5 @@ connectDb()
     logger.warn("mongo.unavailable", { message: error instanceof Error ? error.message : String(error) });
   });
 
-let shuttingDown = false;
-async function shutdown(signal = "signal", exitCode = 0) {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  logger.info("server.shutdown.start", { signal, exitCode });
-  const force = setTimeout(() => {
-    logger.error("server.shutdown.timeout", { signal, exitCode });
-    process.exit(1);
-  }, 10_000);
-  force.unref?.();
-  server.close(async () => {
-    try {
-      await closeDb();
-      logger.info("server.shutdown.complete", { signal, exitCode });
-      process.exit(exitCode);
-    } catch (error) {
-      logger.error("server.shutdown.error", error, { signal, exitCode: 1 });
-      process.exit(1);
-    }
-  });
-}
-
-process.on("SIGINT", () => void shutdown("SIGINT", 0));
-process.on("SIGTERM", () => void shutdown("SIGTERM", 0));
-process.on("unhandledRejection", (reason) => {
-  logger.error("process.unhandled_rejection", reason);
-  void shutdown("unhandledRejection", 1);
-});
-process.on("uncaughtException", (error) => {
-  logger.error("process.uncaught_exception", error);
-  void shutdown("uncaughtException", 1);
-});
+const shutdown = createShutdown({ server, closeDb });
+registerProcessHandlers({ shutdown });

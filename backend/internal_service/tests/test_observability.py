@@ -33,6 +33,77 @@ class ObservabilityTests(unittest.TestCase):
             "/jobs",
         )
 
+    def test_request_middleware_propagates_ids_and_sanitizes_logged_paths(self):
+        from starlette.requests import Request
+        from starlette.responses import Response as StarletteResponse
+
+        stub_motor = mock.MagicMock()
+        sys.modules.setdefault("motor", stub_motor)
+        sys.modules.setdefault("motor.motor_asyncio", stub_motor)
+        for mod in ("internal_service.coordinator", "internal_service.db", "internal_service.jobs"):
+            if mod not in sys.modules:
+                try:
+                    __import__(mod)
+                except Exception:
+                    sys.modules[mod] = mock.MagicMock()
+        from internal_service import main  # type: ignore
+
+        def make_request(header_value=None):
+            headers = []
+            if header_value is not None:
+                headers.append((b"x-request-id", header_value.encode("utf-8")))
+            scope = {
+                "type": "http",
+                "http_version": "1.1",
+                "method": "GET",
+                "scheme": "http",
+                "path": "/jobs",
+                "raw_path": b"/jobs?token=secret-value",
+                "query_string": b"token=secret-value",
+                "root_path": "",
+                "headers": headers,
+                "client": ("127.0.0.1", 1234),
+                "server": ("testserver", 80),
+            }
+            return Request(scope)
+
+        async def call_next(_request):
+            return StarletteResponse("ok")
+
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        handler.setFormatter(__import__("internal_service.observability", fromlist=["JsonFormatter"]).JsonFormatter())
+        log = logging.getLogger("cpmis.internal.api")
+        old_handlers, old_level, old_propagate = log.handlers[:], log.level, log.propagate
+        log.handlers = [handler]
+        log.setLevel(logging.INFO)
+        log.propagate = False
+        try:
+            safe_response = asyncio.run(main.request_context_middleware(make_request("req-123.abc:XYZ"), call_next))
+            generated_response = asyncio.run(main.request_context_middleware(make_request("bad value"), call_next))
+            missing_response = asyncio.run(main.request_context_middleware(make_request(None), call_next))
+        finally:
+            log.handlers, log.level, log.propagate = old_handlers, old_level, old_propagate
+
+        self.assertEqual(safe_response.headers["x-request-id"], "req-123.abc:XYZ")
+        self.assertNotEqual(generated_response.headers["x-request-id"], "bad value")
+        self.assertRegex(
+            generated_response.headers["x-request-id"],
+            r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        )
+        self.assertRegex(
+            missing_response.headers["x-request-id"],
+            r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        )
+        entries = [json.loads(line) for line in stream.getvalue().splitlines() if line.strip()]
+        request_logs = [entry for entry in entries if entry.get("event") == "http.request"]
+        self.assertEqual(len(request_logs), 3)
+        self.assertEqual(request_logs[0]["requestId"], "req-123.abc:XYZ")
+        self.assertEqual(request_logs[0]["meta"]["path"], "/jobs")
+        dumped = json.dumps(request_logs)
+        self.assertNotIn("secret-value", dumped)
+        self.assertNotIn("token=", dumped)
+
     def test_redact_value_redacts_secrets_pii_and_mongo_uri(self):
         from internal_service.observability import redact_value
 
@@ -286,6 +357,36 @@ class HealthReadinessTests(unittest.TestCase):
         self.assertFalse(body["ok"])
         self.assertEqual(body["dependencies"]["mongodb"], "disconnected")
 
+    def test_ready_reports_ready_and_worker_counts_without_leaking_infrastructure(self):
+        try:
+            main = self._import_main()
+        except Exception as e:
+            self.skipTest(f"main import unavailable in this env: {e}")
+
+        async def run():
+            client = mock.Mock()
+            client.admin.command = mock.AsyncMock(return_value={"ok": 1})
+            coordinator = mock.Mock()
+            coordinator.list_workers = mock.AsyncMock(
+                return_value=[{"status": "online"}, {"status": "offline"}, {"status": "online"}]
+            )
+            with mock.patch.object(main.mongo, "client", client), \
+                 mock.patch.object(main, "coordinator", coordinator), \
+                 mock.patch.object(main, "jobs", object()):
+                resp = Response()
+                body = await main.ready(resp)
+                return resp.status_code, body
+
+        status_code, body = asyncio.run(run())
+        self.assertEqual(status_code, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["status"], "ready")
+        self.assertEqual(body["dependencies"]["mongodb"], "connected")
+        self.assertEqual(body["workers"], {"registered": 3, "online": 2})
+        dumped = json.dumps(body)
+        self.assertNotIn("mongodb://", dumped.lower())
+        self.assertNotIn("password", dumped.lower())
+
     def test_health_is_liveness_even_when_mongo_unavailable(self):
         try:
             main = self._import_main()
@@ -394,6 +495,117 @@ class JobFailureLoggingTests(unittest.TestCase):
         self.assertEqual(entry.get("fencingToken", meta.get("fencingToken")), 7)
         self.assertEqual(meta.get("retryDecision"), "scheduled")
         self.assertEqual(entry.get("status", meta.get("status")), "retry_scheduled")
+
+
+class JobLifecycleLoggingTests(unittest.TestCase):
+    def test_create_claim_and_complete_log_correlation_without_payload_secrets(self):
+        stub_motor = mock.MagicMock()
+        sys.modules.setdefault("motor", stub_motor)
+        sys.modules.setdefault("motor.motor_asyncio", stub_motor)
+        for mod in ("internal_service.coordinator", "internal_service.db", "internal_service.jobs"):
+            if mod not in sys.modules:
+                try:
+                    __import__(mod)
+                except Exception:
+                    sys.modules[mod] = mock.MagicMock()
+        from internal_service import main  # type: ignore
+
+        fake_store = mock.Mock()
+        fake_store.create_job = mock.AsyncMock(
+            return_value={"ok": True, "job": {"jobId": "job_create", "type": "report.monthly-progress"}}
+        )
+        fake_store.claim_next_job = mock.AsyncMock(
+            return_value={
+                "ok": True,
+                "job": {
+                    "jobId": "job_claim",
+                    "type": "report.monthly-progress",
+                    "attempt": 2,
+                    "fencingToken": 7,
+                    "metadata": {"apiRequestId": "req-claim"},
+                },
+            }
+        )
+        fake_store.complete_job = mock.AsyncMock(
+            return_value={
+                "ok": True,
+                "job": {
+                    "jobId": "job_complete",
+                    "type": "report.monthly-progress",
+                    "attempt": 2,
+                    "fencingToken": 7,
+                    "status": "succeeded",
+                    "metadata": {"requestId": "req-complete"},
+                },
+            }
+        )
+
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        handler.setFormatter(__import__("internal_service.observability", fromlist=["JsonFormatter"]).JsonFormatter())
+        log = logging.getLogger("cpmis.internal.api")
+        old_handlers, old_level, old_propagate = log.handlers[:], log.level, log.propagate
+        log.handlers = [handler]
+        log.setLevel(logging.INFO)
+        log.propagate = False
+        try:
+            async def run():
+                project_request = mock.Mock()
+                project_request.state.request_id = "req-create"
+                create_payload = main.CreateJobRequest(
+                    type="report.monthly-progress",
+                    payload={"password": "hunter2", "token": "abc123"},
+                    idempotencyKey="idem-secret",
+                )
+                created = await main.create_job(create_payload, project_request, None)
+
+                claim_payload = main.ClaimNextJobRequest(workerId="wrk_1")
+                claimed = await main.claim_next_job(claim_payload, None)
+
+                response = Response()
+                complete_payload = main.CompleteJobRequest(
+                    workerId="wrk_1",
+                    result={"password": "hunter2"},
+                    fencingToken=7,
+                )
+                completed = await main.complete_job("job_complete", complete_payload, response, None)
+                return created, claimed, completed
+
+            with mock.patch.object(main, "get_jobs", return_value=fake_store):
+                created, claimed, completed = asyncio.run(run())
+        finally:
+            log.handlers, log.level, log.propagate = old_handlers, old_level, old_propagate
+
+        self.assertTrue(created["ok"])
+        self.assertTrue(claimed["ok"])
+        self.assertTrue(completed["ok"])
+
+        entries = [json.loads(line) for line in stream.getvalue().splitlines() if line.strip()]
+        by_event = {}
+        for entry in entries:
+            by_event.setdefault(entry.get("event"), []).append(entry)
+
+        created_log = by_event["job.created"][-1]
+        self.assertEqual(created_log["requestId"], "req-create")
+        self.assertEqual(created_log["jobId"], "job_create")
+        self.assertEqual(created_log["jobType"], "report.monthly-progress")
+        self.assertIs(created_log["meta"]["idempotencyKey"], True)
+
+        claimed_log = by_event["job.claimed"][-1]
+        self.assertEqual(claimed_log["requestId"], "req-claim")
+        self.assertEqual(claimed_log["jobId"], "job_claim")
+        self.assertEqual(claimed_log["workerId"], "wrk_1")
+        self.assertEqual(claimed_log["attempt"], 2)
+        self.assertEqual(claimed_log["fencingToken"], 7)
+
+        completed_log = by_event["job.completed"][-1]
+        self.assertEqual(completed_log["requestId"], "req-complete")
+        self.assertEqual(completed_log["jobId"], "job_complete")
+        self.assertEqual(completed_log["status"], "succeeded")
+
+        dumped = json.dumps(entries)
+        for secret in ("hunter2", "abc123", "idem-secret"):
+            self.assertNotIn(secret, dumped)
 
 
 class WorkerHeartbeatHealthcheckTests(unittest.TestCase):
@@ -514,6 +726,89 @@ class WorkerHeartbeatHealthcheckTests(unittest.TestCase):
                 self.assertAlmostEqual(os.path.getmtime(path), stale_ts, delta=0.01)
                 with mock.patch.dict(os.environ, {"INTERNAL_WORKER_HEALTH_FILE": path, "INTERNAL_WORKER_HEALTH_MAX_AGE_SECONDS": "90"}, clear=False):
                     self.assertEqual(check_worker(), 1)
+
+    def test_long_running_job_refreshes_liveness_after_successful_job_heartbeat(self):
+        from internal_service.healthcheck import check_worker
+        from internal_service.worker import WorkerRunner
+
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "worker-heartbeat")
+            runner = WorkerRunner(heartbeat_file=path, heartbeat_interval_seconds=1.0)
+            runner.coordinator = mock.Mock()
+            runner.jobs = mock.Mock()
+            runner.jobs.heartbeat_job = mock.AsyncMock(
+                return_value={"ok": True, "job": {"jobId": "job_long"}}
+            )
+            runner.jobs.complete_job = mock.AsyncMock(
+                return_value={"ok": True, "job": {"jobId": "job_long", "status": "succeeded"}}
+            )
+            runner.registry = mock.Mock()
+
+            async def handler(_ctx):
+                await asyncio.sleep(1.2)
+                return {"done": True}
+
+            runner.registry.get = mock.Mock(return_value=handler)
+            touch = mock.Mock(wraps=runner._touch_heartbeat_file)
+            runner._touch_heartbeat_file = touch
+
+            job = {
+                "jobId": "job_long",
+                "type": "report.monthly-progress",
+                "attempt": 1,
+                "fencingToken": 3,
+                "metadata": {"requestId": "req-long"},
+            }
+            asyncio.run(runner._process_claimed_job(job))
+
+            # One touch at job start, plus at least one after a successful job heartbeat.
+            runner.jobs.heartbeat_job.assert_awaited()
+            self.assertGreaterEqual(touch.call_count, 2)
+            runner.jobs.complete_job.assert_awaited_once()
+            with mock.patch.dict(
+                os.environ,
+                {"INTERNAL_WORKER_HEALTH_FILE": path, "INTERNAL_WORKER_HEALTH_MAX_AGE_SECONDS": "90"},
+                clear=False,
+            ):
+                self.assertEqual(check_worker(), 0)
+
+    def test_long_running_job_does_not_refresh_liveness_when_job_heartbeat_is_rejected(self):
+        from internal_service.worker import WorkerRunner
+
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "worker-heartbeat")
+            runner = WorkerRunner(heartbeat_file=path, heartbeat_interval_seconds=1.0)
+            runner.coordinator = mock.Mock()
+            runner.jobs = mock.Mock()
+            runner.jobs.heartbeat_job = mock.AsyncMock(
+                return_value={"ok": False, "error": "job-not-owned"}
+            )
+            runner.jobs.complete_job = mock.AsyncMock(
+                return_value={"ok": True, "job": {"jobId": "job_stuck", "status": "succeeded"}}
+            )
+            runner.registry = mock.Mock()
+
+            async def handler(_ctx):
+                await asyncio.sleep(1.2)
+                return {"done": True}
+
+            runner.registry.get = mock.Mock(return_value=handler)
+            touch = mock.Mock(wraps=runner._touch_heartbeat_file)
+            runner._touch_heartbeat_file = touch
+
+            job = {
+                "jobId": "job_stuck",
+                "type": "report.monthly-progress",
+                "attempt": 1,
+                "fencingToken": 3,
+                "metadata": {"requestId": "req-stuck"},
+            }
+            asyncio.run(runner._process_claimed_job(job))
+
+            runner.jobs.heartbeat_job.assert_awaited()
+            # Only the job-start touch is allowed; a rejected heartbeat must not extend liveness.
+            self.assertEqual(touch.call_count, 1)
+            runner.jobs.complete_job.assert_awaited_once()
 
     def test_worker_healthcheck_passes_when_heartbeat_fresh(self):
         from internal_service.healthcheck import check_worker

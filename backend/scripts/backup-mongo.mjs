@@ -5,6 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
+import { applyRetention } from "./lib/backup-retention.mjs";
+import { reportBackupResult } from "./lib/backup-report.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");
@@ -94,63 +96,12 @@ function copyDir(src, dest) {
   fs.cpSync(src, dest, { recursive: true, force: true });
 }
 
-function listBackupDirs(base) {
-  if (!fs.existsSync(base)) return [];
-  return fs.readdirSync(base, { withFileTypes: true })
-    .filter((d) => d.isDirectory())
-    .map((d) => {
-      const full = path.join(base, d.name);
-      const manifest = path.join(full, "backup-manifest.json");
-      const complete = path.join(full, "BACKUP_COMPLETE.json");
-      let mtime = fs.statSync(full).mtimeMs;
-      try { if (fs.existsSync(manifest)) mtime = fs.statSync(manifest).mtimeMs; } catch {}
-      return { name: d.name, full, hasManifest: fs.existsSync(manifest), hasComplete: fs.existsSync(complete), mtime };
-    })
-    .sort((a, b) => a.mtime - b.mtime);
+function applyRetentionForCurrentBackup(base) {
+  return applyRetention(base, { outDir, retainDays, retainCount, dryRun });
 }
 
-function applyRetention(base) {
-  if (dryRun) return { deleted: [], skipped: [] };
-  if (!(retainDays > 0) && !(retainCount > 0)) return { deleted: [], skipped: [] };
-  const dirs = listBackupDirs(base);
-  const now = Date.now();
-  const deleted = [];
-  const skipped = [];
-  const keep = new Set(dirs.map((d) => d.full));
-
-  if (retainDays > 0) {
-    for (const d of dirs) {
-      const ageDays = (now - d.mtime) / (24 * 60 * 60 * 1000);
-      if (ageDays > retainDays) keep.delete(d.full);
-    }
-  }
-  if (retainCount > 0) {
-    const ordered = dirs.slice().sort((a, b) => b.mtime - a.mtime); // newest first
-    ordered.slice(retainCount).forEach((d) => keep.delete(d.full));
-  }
-
-  for (const d of dirs) {
-    if (keep.has(d.full)) continue;
-    // Safety: only delete dirs that look like backup sets.
-    if (!d.hasManifest && !d.hasComplete) { skipped.push({ path: d.full, reason: "missing-manifest-and-completion-marker" }); continue; }
-    if (path.resolve(d.full) === path.resolve(outDir)) { skipped.push({ path: d.full, reason: "current-backup" }); continue; }
-    fs.rmSync(d.full, { recursive: true, force: true });
-    deleted.push(d.full);
-  }
-  return { deleted, skipped };
-}
-
-async function report(result) {
-  const payload = JSON.stringify(result);
-  const reportFile = path.resolve(outBase, "backup-last-result.json");
-  try { if (!dryRun) { fs.mkdirSync(outBase, { recursive: true }); fs.writeFileSync(reportFile, payload + "\n", "utf8"); } } catch {}
-  if (!reportWebhook) return;
-  try {
-    const res = await fetch(reportWebhook, { method: "POST", headers: { "content-type": "application/json" }, body: payload });
-    if (!res.ok) console.error(`Backup report webhook failed: HTTP ${res.status}`);
-  } catch (e) {
-    console.error(`Backup report webhook failed: ${e instanceof Error ? e.message : String(e)}`);
-  }
+function report(result) {
+  return reportBackupResult(result, { outBase, reportWebhook, dryRun });
 }
 
 async function main() {
@@ -237,7 +188,7 @@ async function main() {
     log(`Completion marker: ${completePath}`);
     if (!dryRun) fs.writeFileSync(completePath, JSON.stringify(complete, null, 2));
 
-    const retention = applyRetention(outBase);
+    const retention = applyRetentionForCurrentBackup(outBase);
     if (retention.deleted.length || retention.skipped.length) {
       log(`Retention: deleted=${retention.deleted.length} skipped=${retention.skipped.length}`);
     }

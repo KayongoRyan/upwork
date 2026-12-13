@@ -29,6 +29,10 @@ JOB_DEFAULT_RETRY_DELAY_SECONDS = int(env("JOB_DEFAULT_RETRY_DELAY_SECONDS", "15
 JOB_CLAIM_LEASE_SECONDS = int(env("JOB_CLAIM_LEASE_SECONDS", "60"))
 JOB_EXECUTION_TIMEOUT_SECONDS = int(env("JOB_EXECUTION_TIMEOUT_SECONDS", "300"))
 
+# Private Prometheus scrape endpoint for the background worker (never a business API).
+WORKER_METRICS_HOST = env("INTERNAL_WORKER_METRICS_HOST", "127.0.0.1")
+WORKER_METRICS_PORT = int(env("INTERNAL_WORKER_METRICS_PORT", "4020"))
+
 # Persistent coordination state (separate from portal business-state DB/reducer).
 MONGODB_URI = env("INTERNAL_SERVICE_MONGODB_URI", env("MONGODB_URI", ""))
 MONGODB_DB = env("INTERNAL_SERVICE_MONGODB_DB", "vertexa_internal")

@@ -14,6 +14,14 @@ from . import config
 from .coordinator import WorkerCoordinator
 from .db import MongoManager
 from .jobs import JobStore
+from .metrics import (
+    OUTCOME_COMPLETED,
+    OUTCOME_FAILED,
+    OUTCOME_RETRIED,
+    record_worker_heartbeat,
+    record_worker_job,
+    start_metrics_server,
+)
 from .observability import configure_json_logging, log_event
 from .processing.errors import NonRetryableJobError, RetryableJobError
 from .processing.registry import HandlerRegistry
@@ -146,11 +154,14 @@ class WorkerRunner:
                 metadata={"lastLoopAt": datetime.now(timezone.utc).isoformat()},
             )
         except Exception:
+            record_worker_heartbeat(success=False)
             log_event(log, logging.WARNING, "worker.heartbeat_failed", workerId=self.worker_id)
             return None
         if not heartbeat:
+            record_worker_heartbeat(success=False)
             log_event(log, logging.WARNING, "worker.heartbeat_rejected", workerId=self.worker_id)
             return None
+        record_worker_heartbeat(success=True)
         return heartbeat
 
     async def run_once(self) -> bool:
@@ -189,7 +200,9 @@ class WorkerRunner:
                 retryable=False,
                 fencing_token=fencing_token,
             )
-            duration_ms = round((time.perf_counter() - started) * 1000, 2)
+            duration_seconds = time.perf_counter() - started
+            duration_ms = round(duration_seconds * 1000, 2)
+            record_worker_job(job_type=job_type, outcome=OUTCOME_FAILED, duration_seconds=duration_seconds)
             final = (result or {}).get("job") or {}
             log_event(log, logging.ERROR, "job.failed", requestId=request_id, jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token, durationMs=duration_ms, status=(result or {}).get("status") or final.get("status") or "failed", errorCode="unsupported-job-type", retryable=False, retryDecision="none")
             return
@@ -226,10 +239,13 @@ class WorkerRunner:
             stop_hb.set()
             await hb_task
             complete = await self.jobs.complete_job(job_id, worker_id=self.worker_id, result=result_payload, fencing_token=fencing_token)
-            duration_ms = round((time.perf_counter() - started) * 1000, 2)
+            duration_seconds = time.perf_counter() - started
+            duration_ms = round(duration_seconds * 1000, 2)
             if not complete.get("ok"):
+                record_worker_job(job_type=job_type, outcome=OUTCOME_FAILED, duration_seconds=duration_seconds)
                 log_event(log, logging.WARNING, "job.complete_rejected", requestId=request_id, jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token, durationMs=duration_ms, error=complete.get("error"))
                 return
+            record_worker_job(job_type=job_type, outcome=OUTCOME_COMPLETED, duration_seconds=duration_seconds)
             log_event(log, logging.INFO, "job.completed", requestId=request_id, jobId=job_id, jobType=job_type, workerId=self.worker_id, attempt=attempt, fencingToken=fencing_token, durationMs=duration_ms, status="succeeded", retryDecision="none")
         except asyncio.CancelledError:
             stop_hb.set()
@@ -253,8 +269,14 @@ class WorkerRunner:
                 "type": exc.__class__.__name__,
             }
             fail = await self.jobs.fail_job(job_id, worker_id=self.worker_id, error=err, retryable=retryable, fencing_token=fencing_token)
-            duration_ms = round((time.perf_counter() - started) * 1000, 2)
+            duration_seconds = time.perf_counter() - started
+            duration_ms = round(duration_seconds * 1000, 2)
             final_status = (fail or {}).get("status") or ((fail or {}).get("job") or {}).get("status") or ("retry_scheduled" if retryable and (fail or {}).get("ok") else "failed")
+            record_worker_job(
+                job_type=job_type,
+                outcome=OUTCOME_RETRIED if final_status == "retry_scheduled" else OUTCOME_FAILED,
+                duration_seconds=duration_seconds,
+            )
             retry_decision = "scheduled" if final_status == "retry_scheduled" else "none"
             log_event(
                 log,
@@ -278,6 +300,9 @@ class WorkerRunner:
 
 async def main() -> None:
     configure_json_logging(config.SERVICE_NAME)
+    # Private Prometheus scrape endpoint (no business routes live here).
+    if not start_metrics_server(config.WORKER_METRICS_HOST, config.WORKER_METRICS_PORT):
+        log_event(log, logging.WARNING, "worker.metrics_server_failed", port=config.WORKER_METRICS_PORT)
     runner = WorkerRunner()
     loop = asyncio.get_running_loop()
     stop_event = asyncio.Event()
