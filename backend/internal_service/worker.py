@@ -109,7 +109,9 @@ class WorkerRunner:
         try:
             while not self._stop.is_set():
                 processed = await self.run_once()
-                self._touch_heartbeat_file()
+                # Liveness is refreshed inside run_once only after a successful coordinator
+                # heartbeat. Do not touch the health file here: doing so would keep an idle
+                # worker "healthy" even when its coordinator heartbeats are failing.
                 if not processed:
                     try:
                         await asyncio.wait_for(self._stop.wait(), timeout=self.poll_interval_seconds)
@@ -131,14 +133,34 @@ class WorkerRunner:
         except Exception:
             log_event(log, logging.WARNING, "worker.heartbeat_file_write_failed", workerId=self.worker_id)
 
+    async def _heartbeat_worker(self) -> dict[str, Any] | None:
+        """Send a coordinator heartbeat and return it only when it was accepted.
+
+        A missing worker document (``None``) is a failed heartbeat, not a success: the
+        health file must not be refreshed for a worker the coordinator no longer knows.
+        """
+        assert self.coordinator is not None
+        try:
+            heartbeat = await self.coordinator.heartbeat(
+                self.worker_id,
+                metadata={"lastLoopAt": datetime.now(timezone.utc).isoformat()},
+            )
+        except Exception:
+            log_event(log, logging.WARNING, "worker.heartbeat_failed", workerId=self.worker_id)
+            return None
+        if not heartbeat:
+            log_event(log, logging.WARNING, "worker.heartbeat_rejected", workerId=self.worker_id)
+            return None
+        return heartbeat
+
     async def run_once(self) -> bool:
         assert self.jobs is not None
         assert self.coordinator is not None
-        self._touch_heartbeat_file()
-        try:
-            await self.coordinator.heartbeat(self.worker_id, metadata={"lastLoopAt": datetime.now(timezone.utc).isoformat()})
-        except Exception:
-            log_event(log, logging.WARNING, "worker.heartbeat_failed", workerId=self.worker_id)
+        # Order matters: refresh liveness only after the coordinator accepts the heartbeat.
+        # Touching before (or regardless of) the heartbeat would keep an idle worker healthy
+        # even while it is failing to renew its registration and going stale in MongoDB.
+        if await self._heartbeat_worker() is not None:
+            self._touch_heartbeat_file()
         claim = await self.jobs.claim_next_job(worker_id=self.worker_id, job_types=self.job_types or None)
         job = claim.get("job") if isinstance(claim, dict) else None
         if not job:
