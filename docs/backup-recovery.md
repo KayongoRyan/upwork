@@ -57,8 +57,8 @@ STORAGE_LOCAL_DIR=data/uploads
 The backup script creates a timestamped backup directory containing:
 - MongoDB dumps for all configured DBs (including `vertexa_internal`)
 - `uploads/` copy (when present)
-- `backup-manifest.json` (redacted URI, DB list, uploads info)
-- `checksums.sha256` (SHA-256 for backup files)
+- `backup-manifest.json` (schema `cpmis-backup-v2`, redacted URI, DB list, uploads info)
+- `checksums.sha256` (SHA-256 for every backup file; complete coverage is required)
 - `BACKUP_COMPLETE.json` **written only after all dumps/copies/checksums succeed**
 
 ### Manual / automated command
@@ -112,13 +112,15 @@ node backend/scripts/verify-backup.mjs --from backups/cpmis/<timestamp>
 ```
 
 Verification checks:
-- `BACKUP_COMPLETE.json` exists (backup completed fully)
-- `backup-manifest.json` exists
-- expected DB dump directories exist
-- `uploads/` exists when manifest says uploads were copied
-- `checksums.sha256` entries verify (SHA-256)
+- `BACKUP_COMPLETE.json` exists, records `ok: true`, and has valid timestamps and file references.
+- `backup-manifest.json` is valid for the supported schema (`cpmis-backup-v2`): timestamps, unique safe database names, `outDir`, and uploads flags.
+- Manifest and completion marker agree on `outDir`, database list, and uploads flags.
+- Expected DB dump directories exist.
+- `uploads/` exists exactly when the manifest records copied uploads; an unrecorded `uploads/` directory fails verification.
+- `checksums.sha256` entries are unique, stay inside the backup directory, target regular files, and match SHA-256.
+- **Complete coverage:** every file in the backup except `checksums.sha256` and `BACKUP_COMPLETE.json` must be listed in `checksums.sha256`. Unlisted files fail verification.
 
-A backup without a valid completion marker and passing checksum verification is **not trusted** for restore.
+A backup without a valid and consistent completion marker/manifest, complete checksum coverage, and passing SHA-256 verification is **not trusted** for restore. `restore-mongo.mjs` runs this same verification automatically and refuses to restore (including `--dry-run`) when it fails.
 
 ## Object Storage Backup
 
@@ -161,7 +163,7 @@ node backend/scripts/restore-mongo.mjs --from backups/cpmis/<timestamp> --dry-ru
 node backend/scripts/restore-mongo.mjs --from backups/cpmis/<timestamp> --drop --confirm RESTORE
 ```
 
-The restore script refuses to run (unless dry-run) when `BACKUP_COMPLETE.json` is missing. It restores all DBs from the manifest and restores `uploads/` to `STORAGE_LOCAL_DIR` (unless `--skip-uploads`).
+The restore script verifies the backup before any restore operation, including `--dry-run`: it requires a valid `BACKUP_COMPLETE.json` and `backup-manifest.json`, all DB dump directories, `uploads/` when the manifest records it, matching `checksums.sha256` entries, and complete checksum coverage of every backup file. If verification fails it exits non-zero and performs no restore; there is no bypass flag. It then restores all DBs from the manifest and restores `uploads/` to `STORAGE_LOCAL_DIR` (unless `--skip-uploads`).
 
 ### Docker/volume notes
 

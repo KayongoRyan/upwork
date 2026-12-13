@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
+import { verifyBackupDir } from "./lib/backup-verification.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");
@@ -40,28 +41,20 @@ if (drop && confirm !== "RESTORE" && !dryRun) {
   process.exit(2);
 }
 
-const manifestPath = path.join(backupDir, "backup-manifest.json");
-const manifest = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, "utf8")) : null;
-const completePath = path.join(backupDir, "BACKUP_COMPLETE.json");
-if (!fs.existsSync(completePath)) {
-  const msg = `Backup completion marker missing: ${completePath}. The backup may be incomplete.`;
-  if (dryRun) console.warn(`WARNING: ${msg}`);
-  else {
-    console.error(`Refusing restore: ${msg}`);
-    console.error("Run verify-backup.mjs and only restore a complete backup.");
-    process.exit(2);
-  }
-}
-
-const dbs = Array.isArray(manifest?.databases) && manifest.databases.length ? manifest.databases : [
-  process.env.MONGODB_DB_ADMIN?.trim() || "vertexa_admin",
-  process.env.MONGODB_DB_PM?.trim() || "vertexa_pm",
-  process.env.MONGODB_DB_SE?.trim() || "vertexa_se",
-  process.env.MONGODB_DB_QS?.trim() || "vertexa_qs",
-  process.env.MONGODB_DB?.trim() || "vertexa_cpmis",
-  process.env.INTERNAL_SERVICE_MONGODB_DB?.trim() || "vertexa_internal",
-];
 const uri = process.env.MONGODB_URI?.trim() || "mongodb://127.0.0.1:27017";
+
+// A restore must never trust an unverified artifact. Verify the completion marker,
+// manifest, DB/upload directories, full checksum coverage and every SHA-256 checksum
+// before any mongorestore or uploads copy. There is intentionally no bypass flag.
+const verification = verifyBackupDir(backupDir);
+if (!verification.ok) {
+  console.error("Refusing restore: backup verification failed.");
+  for (const problem of verification.problems) console.error(`- ${problem}`);
+  console.error(`Run: node backend/scripts/verify-backup.mjs --from ${from}`);
+  process.exit(2);
+}
+const manifest = verification.manifest;
+const dbs = verification.databases;
 
 function redactMongoUri(value) {
   try { const u = new URL(value); if (u.username) u.username = "[REDACTED]"; if (u.password) u.password = "[REDACTED]"; return u.toString().replace(/\/\/\[REDACTED\]:\[REDACTED\]@/, "//[REDACTED]@"); } catch { return "<redacted-mongo-uri>"; }
@@ -80,6 +73,7 @@ console.log("CPMIS restore (MongoDB + uploads)");
 console.log(`URI: ${redactMongoUri(uri)}`);
 console.log(`Databases: ${dbs.join(", ")}`);
 console.log(`From: ${backupDir}`);
+console.log(`Verification: passed (${verification.checksums.covered}/${verification.checksums.files} files checksummed)`);
 console.log(`Drop: ${drop}`);
 console.log(`Uploads restore: ${skipUploads ? "skipped" : `-> ${uploadsDest}`}`);
 if (dryRun) console.log("Mode: dry-run (no changes)");
