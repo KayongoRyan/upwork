@@ -5,6 +5,7 @@ import logging
 import os
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -454,6 +455,65 @@ class WorkerHeartbeatHealthcheckTests(unittest.TestCase):
             os.utime(path, (stale_ts, stale_ts))
             with mock.patch.dict(os.environ, {"INTERNAL_WORKER_HEALTH_FILE": path, "INTERNAL_WORKER_HEALTH_MAX_AGE_SECONDS": "90"}, clear=False):
                 self.assertEqual(check_worker(), 1)
+
+    def test_idle_run_once_refreshes_heartbeat_after_successful_coordinator_heartbeat(self):
+        from internal_service.healthcheck import check_worker
+        from internal_service.worker import WorkerRunner
+
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "worker-heartbeat")
+            stale_ts = time.time() - 999
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("stale\n")
+            os.utime(path, (stale_ts, stale_ts))
+
+            runner = WorkerRunner(heartbeat_file=path)
+            runner.coordinator = mock.Mock()
+            runner.coordinator.heartbeat = mock.AsyncMock(return_value={"workerId": runner.worker_id})
+            runner.jobs = mock.Mock()
+            runner.jobs.claim_next_job = mock.AsyncMock(return_value={"ok": True, "job": None})
+
+            processed = asyncio.run(runner.run_once())
+
+            self.assertFalse(processed)
+            runner.coordinator.heartbeat.assert_awaited_once()
+            self.assertGreater(os.path.getmtime(path), stale_ts + 1)
+            with mock.patch.dict(os.environ, {"INTERNAL_WORKER_HEALTH_FILE": path, "INTERNAL_WORKER_HEALTH_MAX_AGE_SECONDS": "90"}, clear=False):
+                self.assertEqual(check_worker(), 0)
+
+    def test_idle_run_once_does_not_refresh_heartbeat_when_coordinator_heartbeat_fails(self):
+        from internal_service.healthcheck import check_worker
+        from internal_service.worker import WorkerRunner
+
+        cases = {
+            "exception": RuntimeError("mongo unavailable"),
+            "worker-not-found": None,
+        }
+        for name, outcome in cases.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as td:
+                path = os.path.join(td, "worker-heartbeat")
+                stale_ts = time.time() - 999
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write("stale\n")
+                os.utime(path, (stale_ts, stale_ts))
+
+                runner = WorkerRunner(heartbeat_file=path)
+                runner.coordinator = mock.Mock()
+                if isinstance(outcome, Exception):
+                    runner.coordinator.heartbeat = mock.AsyncMock(side_effect=outcome)
+                else:
+                    runner.coordinator.heartbeat = mock.AsyncMock(return_value=outcome)
+                runner.jobs = mock.Mock()
+                runner.jobs.claim_next_job = mock.AsyncMock(return_value={"ok": True, "job": None})
+
+                processed = asyncio.run(runner.run_once())
+
+                self.assertFalse(processed)
+                runner.coordinator.heartbeat.assert_awaited_once()
+                # Freshness must not advance on a failed heartbeat; the worker stays stale/unhealthy.
+                self.assertAlmostEqual(os.path.getmtime(path), stale_ts, delta=0.01)
+                with mock.patch.dict(os.environ, {"INTERNAL_WORKER_HEALTH_FILE": path, "INTERNAL_WORKER_HEALTH_MAX_AGE_SECONDS": "90"}, clear=False):
+                    self.assertEqual(check_worker(), 1)
 
     def test_worker_healthcheck_passes_when_heartbeat_fresh(self):
         from internal_service.healthcheck import check_worker
