@@ -38,9 +38,11 @@ function makeApp() {
 
 describe("Express metrics", () => {
   const originalKey = config.internalService.key;
+  const originalKeyConfigured = config.internalService.keyConfigured;
 
   afterEach(() => {
     config.internalService.key = originalKey;
+    config.internalService.keyConfigured = originalKeyConfigured;
     vi.restoreAllMocks();
   });
 
@@ -61,6 +63,7 @@ describe("Express metrics", () => {
 
   it("records request counts/duration and keeps labels bounded", async () => {
     config.internalService.key = "test-internal-key";
+    config.internalService.keyConfigured = true;
     const { app, registry } = makeApp();
     const { server, baseUrl } = await listen(app);
     try {
@@ -116,8 +119,27 @@ describe("Express metrics", () => {
     }
   });
 
+  it("returns 503 when INTERNAL_SERVICE_KEY is absent even if a dev fallback key exists", async () => {
+    // Simulates non-production fallback: key is usable for internal calls, but env var was not configured.
+    config.internalService.key = "dev-internal-service-key";
+    config.internalService.keyConfigured = false;
+
+    const { app } = makeApp();
+    const { server, baseUrl } = await listen(app);
+    try {
+      const res = await fetch(`${baseUrl}/metrics`, {
+        headers: { "x-internal-service-key": "dev-internal-service-key" },
+      });
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({ ok: false, error: "metrics-auth-not-configured" });
+    } finally {
+      await close(server);
+    }
+  });
+
   it("protects /metrics when key is missing or invalid", async () => {
     config.internalService.key = "";
+    config.internalService.keyConfigured = false;
     const { app } = makeApp();
     const { server, baseUrl } = await listen(app);
     try {
@@ -129,6 +151,7 @@ describe("Express metrics", () => {
     }
 
     config.internalService.key = "real-key";
+    config.internalService.keyConfigured = true;
     const { app: app2 } = makeApp();
     const { server: server2, baseUrl: baseUrl2 } = await listen(app2);
     try {
