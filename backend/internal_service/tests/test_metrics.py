@@ -6,6 +6,7 @@ import sys
 import unittest
 from unittest import mock
 
+import httpx
 from fastapi import Response
 from starlette.requests import Request
 from starlette.responses import Response as StarletteResponse
@@ -189,6 +190,211 @@ class FastApiMetricsTests(unittest.TestCase):
         self.assertIn("cpmis_worker_jobs_total", body)
         self.assertIn("cpmis_worker_heartbeats_total", body)
         for forbidden in ("real-key", "password", "authorization", "email", "requestId"):
+            self.assertNotIn(forbidden, body)
+
+
+class WorkerRunnerMetricsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_job_outcomes_and_heartbeats_update_metrics(self):
+        from internal_service.worker import WorkerRunner
+
+        completed = {"outcome": "completed", "job_type": "report.monthly-progress"}
+        retried = {"outcome": "retried", "job_type": "internal.echo"}
+        failed = {"outcome": "failed", "job_type": "analytics.predictive"}
+        unsupported = {"outcome": "failed", "job_type": "other"}
+        hb_ok = {"result": "success"}
+        hb_fail = {"result": "failure"}
+
+        before = {
+            "completed": _sample("cpmis_worker_jobs_total", completed),
+            "completed_sum": _sample("cpmis_worker_job_duration_seconds_sum", completed),
+            "retried": _sample("cpmis_worker_jobs_total", retried),
+            "failed": _sample("cpmis_worker_jobs_total", failed),
+            "unsupported": _sample("cpmis_worker_jobs_total", unsupported),
+            "hb_ok": _sample("cpmis_worker_heartbeats_total", hb_ok),
+            "hb_fail": _sample("cpmis_worker_heartbeats_total", hb_fail),
+        }
+
+        coordinator = mock.Mock()
+        # First heartbeat succeeds, then coordinator reports missing worker (failure), then raises.
+        coordinator.heartbeat = mock.AsyncMock(side_effect=[{"workerId": "wrk_test"}, None, RuntimeError("db down")])
+
+        jobs = mock.Mock()
+        jobs.heartbeat_job = mock.AsyncMock(return_value={"ok": True, "job": {"jobId": "x"}})
+        jobs.complete_job = mock.AsyncMock(return_value={"ok": True, "job": {"jobId": "job_ok", "status": "succeeded"}})
+        jobs.fail_job = mock.AsyncMock(side_effect=[
+            {"ok": True, "status": "retry_scheduled", "job": {"jobId": "job_retry", "status": "retry_scheduled", "nextRunAt": "2026-01-01T00:00:00Z"}},
+            {"ok": True, "status": "dead_letter", "job": {"jobId": "job_fail", "status": "dead_letter"}},
+            {"ok": True, "status": "dead_letter", "job": {"jobId": "job_unsupported", "status": "dead_letter"}},
+        ])
+
+        async def ok_handler(_ctx):
+            return {"ok": True}
+
+        async def retry_handler(_ctx):
+            raise RuntimeError("transient")
+
+        async def fail_handler(_ctx):
+            from internal_service.processing.errors import NonRetryableJobError
+
+            raise NonRetryableJobError("bad input", code="bad-input")
+
+        registry = mock.Mock()
+        registry.get = mock.Mock(side_effect=[ok_handler, retry_handler, fail_handler, None])
+
+        runner = WorkerRunner(
+            db_manager=mock.Mock(),
+            job_store=jobs,
+            coordinator=coordinator,
+            registry=registry,
+            worker_id="wrk_test",
+            worker_name="wrk_test",
+        )
+
+        # Heartbeats: success, missing-worker failure, exception failure.
+        self.assertIsNotNone(await runner._heartbeat_worker())
+        self.assertIsNone(await runner._heartbeat_worker())
+        self.assertIsNone(await runner._heartbeat_worker())
+
+        # Completed job.
+        await runner._process_claimed_job({
+            "jobId": "job_ok",
+            "type": "report.monthly-progress",
+            "attempt": 1,
+            "fencingToken": 1,
+            "metadata": {"requestId": "req-metrics-ok"},
+        })
+
+        # Retried job (generic exception -> retryable path, store returns retry_scheduled).
+        await runner._process_claimed_job({
+            "jobId": "job_retry",
+            "type": "internal.echo",
+            "attempt": 1,
+            "fencingToken": 2,
+            "metadata": {},
+        })
+
+        # Failed job (non-retryable).
+        await runner._process_claimed_job({
+            "jobId": "job_fail",
+            "type": "analytics.predictive",
+            "attempt": 1,
+            "fencingToken": 3,
+            "metadata": {},
+        })
+
+        # Unsupported job type (handler missing -> fail, counted as failed/other).
+        await runner._process_claimed_job({
+            "jobId": "job_unsupported",
+            "type": "some.unknown.type",
+            "attempt": 1,
+            "fencingToken": 4,
+            "metadata": {},
+        })
+
+        self.assertEqual(_sample("cpmis_worker_heartbeats_total", hb_ok), before["hb_ok"] + 1)
+        self.assertEqual(_sample("cpmis_worker_heartbeats_total", hb_fail), before["hb_fail"] + 2)
+
+        self.assertEqual(_sample("cpmis_worker_jobs_total", completed), before["completed"] + 1)
+        self.assertGreater(_sample("cpmis_worker_job_duration_seconds_sum", completed), before["completed_sum"])
+        self.assertEqual(_sample("cpmis_worker_jobs_total", retried), before["retried"] + 1)
+        self.assertEqual(_sample("cpmis_worker_jobs_total", failed), before["failed"] + 1)
+        self.assertEqual(_sample("cpmis_worker_jobs_total", unsupported), before["unsupported"] + 1)
+
+        # Ensure no sensitive IDs leak into exported metrics.
+        payload = __import__("internal_service.metrics", fromlist=["metrics_payload"]).metrics_payload().decode("utf-8", errors="replace")
+        for forbidden in ("job_ok", "job_retry", "job_fail", "job_unsupported", "req-metrics-ok", "wrk_test", "user@example.com"):
+            self.assertNotIn(forbidden, payload)
+
+
+class FastApiMetricsASGIIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.main = _import_main()
+        self._orig_key = self.main.config.INTERNAL_SERVICE_KEY
+        self._orig_coord = self.main.coordinator
+        self._orig_jobs = self.main.jobs
+        self.main.config.INTERNAL_SERVICE_KEY = "test-metrics-key"
+
+        fake_jobs = mock.Mock()
+        fake_jobs.get_job = mock.AsyncMock(return_value=None)
+        fake_jobs.list_jobs = mock.AsyncMock(side_effect=RuntimeError("forced-boom"))
+        self.fake_jobs = fake_jobs
+        self.main.jobs = fake_jobs
+        self.main.coordinator = mock.Mock()
+
+        transport = httpx.ASGITransport(app=self.main.app, raise_app_exceptions=False)
+        self.client = httpx.AsyncClient(transport=transport, base_url="http://testserver")
+
+    async def asyncTearDown(self):
+        await self.client.aclose()
+        self.main.config.INTERNAL_SERVICE_KEY = self._orig_key
+        self.main.coordinator = self._orig_coord
+        self.main.jobs = self._orig_jobs
+
+    async def test_real_routes_record_template_labels_404_5xx_and_auth(self):
+        labels_ok = {"method": "GET", "route": "/health", "status_class": "2xx"}
+        labels_matched_404 = {"method": "GET", "route": "/jobs/{job_id}", "status_class": "4xx"}
+        labels_unmatched = {"method": "GET", "route": "unmatched", "status_class": "4xx"}
+        labels_5xx = {"method": "GET", "route": "/jobs", "status_class": "5xx"}
+        labels_metrics = {"method": "GET", "route": "/metrics", "status_class": "2xx"}
+
+        before_ok = _sample("cpmis_internal_http_requests_total", labels_ok)
+        before_matched_404 = _sample("cpmis_internal_http_requests_total", labels_matched_404)
+        before_unmatched = _sample("cpmis_internal_http_requests_total", labels_unmatched)
+        before_5xx = _sample("cpmis_internal_http_requests_total", labels_5xx)
+        before_metrics = _sample("cpmis_internal_http_requests_total", labels_metrics)
+
+        ok = await self.client.get("/health")
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(ok.json()["status"], "alive")
+
+        # Real matched route with a non-existent ID: route template must be used, not raw ID.
+        matched_404 = await self.client.get(
+            "/jobs/job-secret-123",
+            headers={"x-internal-service-key": "test-metrics-key"},
+        )
+        self.assertEqual(matched_404.status_code, 404)
+
+        # Real unmatched route: must collapse to "unmatched" (no raw path/token leakage).
+        unmatched = await self.client.get("/nope/user@example.com?token=supersecret")
+        self.assertEqual(unmatched.status_code, 404)
+
+        # Real matched route that throws: 5xx must be counted under route template.
+        boom = await self.client.get("/jobs", headers={"x-internal-service-key": "test-metrics-key"})
+        self.assertEqual(boom.status_code, 500)
+
+        # Metrics endpoint auth (real app routing/dependency).
+        no_auth = await self.client.get("/metrics")
+        self.assertEqual(no_auth.status_code, 401)
+        bad_auth = await self.client.get("/metrics", headers={"x-internal-service-key": "wrong"})
+        self.assertEqual(bad_auth.status_code, 401)
+
+        metrics = await self.client.get("/metrics", headers={"x-internal-service-key": "test-metrics-key"})
+        self.assertEqual(metrics.status_code, 200)
+        self.assertIn("text/plain", metrics.headers.get("content-type", ""))
+        body = metrics.text
+
+        self.assertGreater(_sample("cpmis_internal_http_requests_total", labels_ok), before_ok)
+        self.assertGreater(_sample("cpmis_internal_http_requests_total", labels_matched_404), before_matched_404)
+        self.assertGreater(_sample("cpmis_internal_http_requests_total", labels_unmatched), before_unmatched)
+        self.assertGreater(_sample("cpmis_internal_http_requests_total", labels_5xx), before_5xx)
+        self.assertGreater(_sample("cpmis_internal_http_requests_total", labels_metrics), before_metrics)
+
+        # Route template label present; raw ID must not become a label/value.
+        self.assertIn('route="/jobs/{job_id}"', body)
+        self.assertIn('route="unmatched"', body)
+        self.assertIn('status_class="5xx"', body)
+        self.assertIn("cpmis_internal_http_request_duration_seconds_bucket", body)
+
+        for forbidden in (
+            "job-secret-123",
+            "/jobs/job-secret-123",
+            "user@example.com",
+            "supersecret",
+            "token=supersecret",
+            "/nope/user@example.com",
+            "test-metrics-key",
+            "requestId=",
+        ):
             self.assertNotIn(forbidden, body)
 
 
