@@ -46,6 +46,9 @@ yarn-error.log*
 .env.docker
 !.env.docker.example
 
+# local secrets (never commit real keys)
+secrets/
+
 # vercel
 .vercel
 

@@ -5,16 +5,28 @@ import { metricsRegistry } from "../lib/metrics.js";
 
 const METRICS_HEADER = "x-internal-service-key";
 
+function readMetricsCredential(req) {
+  const headerKey = req.get(METRICS_HEADER);
+  if (typeof headerKey === "string" && headerKey.trim()) return headerKey.trim();
+
+  const auth = req.get("authorization");
+  if (typeof auth === "string") {
+    const match = auth.match(/^Bearer\s+(.+)$/i);
+    if (match && match[1].trim()) return match[1].trim();
+  }
+  return "";
+}
+
 /**
  * Prometheus metrics are private. Scrapes must present the shared internal
- * service key; if no key is configured the endpoint fails closed rather than
- * exposing application metrics unauthenticated.
+ * service key (X-Internal-Service-Key or Authorization: Bearer). If no key is
+ * configured the endpoint fails closed rather than exposing metrics unauthenticated.
  */
 export function metricsAuthorization(req) {
   if (!config.internalService.key) {
     return { ok: false, status: 503, error: "metrics-auth-not-configured" };
   }
-  const provided = req.get(METRICS_HEADER);
+  const provided = readMetricsCredential(req);
   if (!provided || !verifyInternalServiceKey(provided)) {
     return { ok: false, status: 401, error: "unauthorized" };
   }

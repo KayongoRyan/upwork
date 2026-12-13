@@ -103,12 +103,33 @@ def require_internal_key(x_internal_service_key: str | None = Header(default=Non
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail={"ok": False, "error": "unauthorized"})
 
 
-def require_metrics_key(x_internal_service_key: str | None = Header(default=None, alias="X-Internal-Service-Key")) -> None:
-    """Metrics are private: fail closed if no key is configured, otherwise require it."""
+def _metrics_credential(
+    x_internal_service_key: str | None,
+    authorization: str | None,
+) -> str | None:
+    if isinstance(x_internal_service_key, str) and x_internal_service_key.strip():
+        return x_internal_service_key.strip()
+    if isinstance(authorization, str):
+        scheme, _, token = authorization.partition(" ")
+        if scheme.lower() == "bearer" and token.strip():
+            return token.strip()
+    return None
+
+
+def require_metrics_key(
+    x_internal_service_key: str | None = Header(default=None, alias="X-Internal-Service-Key"),
+    authorization: str | None = Header(default=None, alias="Authorization"),
+) -> None:
+    """Metrics are private: fail closed if no key is configured, otherwise require it.
+
+    Accepts the existing X-Internal-Service-Key header or an Authorization: Bearer
+    token (used by Prometheus credentials_file). Constant-time comparison is used.
+    """
     expected = config.INTERNAL_SERVICE_KEY
     if not expected:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail={"ok": False, "error": "metrics-auth-not-configured"})
-    if not x_internal_service_key or not hmac.compare_digest(expected, x_internal_service_key):
+    provided = _metrics_credential(x_internal_service_key, authorization)
+    if not provided or not hmac.compare_digest(expected, provided):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail={"ok": False, "error": "unauthorized"})
 
 
@@ -138,8 +159,7 @@ async def lifespan(_app: FastAPI):
         db,
         default_max_attempts=config.JOB_DEFAULT_MAX_ATTEMPTS,
         default_retry_delay_seconds=config.JOB_DEFAULT_RETRY_DELAY_SECONDS,
-        default_lease_seconds=config.JOB_CLAIM_LEASE_SECONDS,
-        default_execution_timeout_seconds=config.JOB_EXECUTION_TIMEOUT_SECONDS,
+        claim_lease_seconds=config.JOB_CLAIM_LEASE_SECONDS,
     )
     log_event(logger, logging.INFO, "internal.startup", db=config.MONGODB_DB)
     yield

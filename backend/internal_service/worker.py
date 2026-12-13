@@ -88,8 +88,7 @@ class WorkerRunner:
             db,
             default_max_attempts=config.JOB_DEFAULT_MAX_ATTEMPTS,
             default_retry_delay_seconds=config.JOB_DEFAULT_RETRY_DELAY_SECONDS,
-            default_lease_seconds=config.JOB_CLAIM_LEASE_SECONDS,
-            default_execution_timeout_seconds=config.JOB_EXECUTION_TIMEOUT_SECONDS,
+            claim_lease_seconds=config.JOB_CLAIM_LEASE_SECONDS,
         )
         worker = await self.coordinator.register_worker(
             name=self.worker_name,

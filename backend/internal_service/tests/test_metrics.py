@@ -176,10 +176,25 @@ class FastApiMetricsTests(unittest.TestCase):
                 main.require_metrics_key("wrong")
         self.assertEqual(getattr(bad.exception, "status_code", None), 401)
 
+        with mock.patch.object(main.config, "INTERNAL_SERVICE_KEY", "real-key"):
+            with self.assertRaises(Exception) as bad_bearer:
+                main.require_metrics_key(None, "Bearer wrong")
+        self.assertEqual(getattr(bad_bearer.exception, "status_code", None), 401)
+
+        with mock.patch.object(main.config, "INTERNAL_SERVICE_KEY", "real-key"):
+            with self.assertRaises(Exception) as missing_creds:
+                main.require_metrics_key(None, None)
+        self.assertEqual(getattr(missing_creds.exception, "status_code", None), 401)
+
         async def run_ok():
             with mock.patch.object(main.config, "INTERNAL_SERVICE_KEY", "real-key"):
                 # Dependency is enforced by FastAPI; call it directly here.
                 main.require_metrics_key("real-key")
+                return await main.metrics(None)
+
+        async def run_ok_bearer():
+            with mock.patch.object(main.config, "INTERNAL_SERVICE_KEY", "real-key"):
+                main.require_metrics_key(None, "Bearer real-key")
                 return await main.metrics(None)
 
         resp = asyncio.run(run_ok())
@@ -189,8 +204,15 @@ class FastApiMetricsTests(unittest.TestCase):
         self.assertIn("# HELP cpmis_internal_http_requests_total", body)
         self.assertIn("cpmis_worker_jobs_total", body)
         self.assertIn("cpmis_worker_heartbeats_total", body)
+
+        bearer_resp = asyncio.run(run_ok_bearer())
+        self.assertEqual(bearer_resp.status_code, 200)
+        bearer_body = bearer_resp.body.decode("utf-8", errors="replace")
+        self.assertIn("cpmis_internal_http_requests_total", bearer_body)
+
         for forbidden in ("real-key", "password", "authorization", "email", "requestId"):
             self.assertNotIn(forbidden, body)
+            self.assertNotIn(forbidden, bearer_body)
 
 
 class WorkerRunnerMetricsTests(unittest.IsolatedAsyncioTestCase):
@@ -367,11 +389,17 @@ class FastApiMetricsASGIIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(no_auth.status_code, 401)
         bad_auth = await self.client.get("/metrics", headers={"x-internal-service-key": "wrong"})
         self.assertEqual(bad_auth.status_code, 401)
+        bad_bearer = await self.client.get("/metrics", headers={"authorization": "Bearer wrong"})
+        self.assertEqual(bad_bearer.status_code, 401)
 
         metrics = await self.client.get("/metrics", headers={"x-internal-service-key": "test-metrics-key"})
         self.assertEqual(metrics.status_code, 200)
         self.assertIn("text/plain", metrics.headers.get("content-type", ""))
         body = metrics.text
+
+        bearer_metrics = await self.client.get("/metrics", headers={"authorization": "Bearer test-metrics-key"})
+        self.assertEqual(bearer_metrics.status_code, 200)
+        self.assertIn("cpmis_internal_http_requests_total", bearer_metrics.text)
 
         self.assertGreater(_sample("cpmis_internal_http_requests_total", labels_ok), before_ok)
         self.assertGreater(_sample("cpmis_internal_http_requests_total", labels_matched_404), before_matched_404)
