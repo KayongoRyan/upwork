@@ -1,0 +1,41 @@
+# CPMIS Prometheus scrape configuration (Phase 5.2.2)
+# Secrets are provided via Docker secret file mounted at /run/secrets/internal_service_key.
+# Do not put real credentials in this file.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: cpmis-api
+    metrics_path: /metrics
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/internal_service_key
+    static_configs:
+      - targets: ["api:4000"]
+        labels:
+          service: api
+
+  - job_name: cpmis-internal
+    metrics_path: /metrics
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/internal_service_key
+    static_configs:
+      - targets: ["internal:4010"]
+        labels:
+          service: internal
+
+  - job_name: cpmis-worker
+    metrics_path: /metrics
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ["worker:4020"]
+        labels:
+          service: worker

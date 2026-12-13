@@ -215,13 +215,50 @@ services:
     networks:
       - backend-net
 
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: cpmis-prometheus
+    depends_on:
+      api:
+        condition: service_healthy
+      internal:
+        condition: service_healthy
+      worker:
+        condition: service_healthy
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.listen-address=0.0.0.0:9090
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    secrets:
+      - internal_service_key
+    ports:
+      - "127.0.0.1:9090:9090"
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:9090/-/healthy || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - backend-net
+
 volumes:
   mongo_data:
   mongo_config:
   uploads_data:
+  prometheus_data:
 
 networks:
   app-net:
     driver: bridge
   backend-net:
     driver: bridge
+
+secrets:
+  internal_service_key:
+    file: ./secrets/internal_service_key

@@ -132,14 +132,27 @@ describe("Express metrics", () => {
     const { app: app2 } = makeApp();
     const { server: server2, baseUrl: baseUrl2 } = await listen(app2);
     try {
+      const missingCreds = await fetch(`${baseUrl2}/metrics`);
+      expect(missingCreds.status).toBe(401);
+      expect(await missingCreds.json()).toMatchObject({ ok: false, error: "unauthorized" });
+
       const bad = await fetch(`${baseUrl2}/metrics`, { headers: { "x-internal-service-key": "wrong" } });
       expect(bad.status).toBe(401);
       expect(await bad.json()).toMatchObject({ ok: false, error: "unauthorized" });
 
-      const ok = await fetch(`${baseUrl2}/metrics`, { headers: { "x-internal-service-key": "real-key" } });
-      expect(ok.status).toBe(200);
-      const body = await ok.text();
-      expect(body).toContain("# HELP cpmis_api_http_requests_total");
+      const badBearer = await fetch(`${baseUrl2}/metrics`, { headers: { authorization: "Bearer wrong" } });
+      expect(badBearer.status).toBe(401);
+      expect(await badBearer.json()).toMatchObject({ ok: false, error: "unauthorized" });
+
+      const okHeader = await fetch(`${baseUrl2}/metrics`, { headers: { "x-internal-service-key": "real-key" } });
+      expect(okHeader.status).toBe(200);
+      const headerBody = await okHeader.text();
+      expect(headerBody).toContain("# HELP cpmis_api_http_requests_total");
+
+      const okBearer = await fetch(`${baseUrl2}/metrics`, { headers: { authorization: "Bearer real-key" } });
+      expect(okBearer.status).toBe(200);
+      const bearerBody = await okBearer.text();
+      expect(bearerBody).toContain("# HELP cpmis_api_http_requests_total");
     } finally {
       await close(server2);
     }
