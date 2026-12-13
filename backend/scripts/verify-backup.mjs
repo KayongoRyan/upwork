@@ -28,7 +28,10 @@ if (!fs.existsSync(backupDir)) {
 
 const result = verifyBackupDir(backupDir);
 if (result.checksums.present) {
-  console.log(`Checksums verified: ${result.checksums.entries} files`);
+  console.log(
+    `Checksums verified: ${result.checksums.verified}/${result.checksums.entries} entries, ` +
+      `${result.checksums.covered}/${result.checksums.files} files covered`,
+  );
 }
 
 if (!result.ok) {

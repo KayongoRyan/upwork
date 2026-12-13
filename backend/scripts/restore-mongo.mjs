@@ -42,19 +42,11 @@ if (drop && confirm !== "RESTORE" && !dryRun) {
 }
 
 const uri = process.env.MONGODB_URI?.trim() || "mongodb://127.0.0.1:27017";
-const defaultDbs = [
-  process.env.MONGODB_DB_ADMIN?.trim() || "vertexa_admin",
-  process.env.MONGODB_DB_PM?.trim() || "vertexa_pm",
-  process.env.MONGODB_DB_SE?.trim() || "vertexa_se",
-  process.env.MONGODB_DB_QS?.trim() || "vertexa_qs",
-  process.env.MONGODB_DB?.trim() || "vertexa_cpmis",
-  process.env.INTERNAL_SERVICE_MONGODB_DB?.trim() || "vertexa_internal",
-];
 
 // A restore must never trust an unverified artifact. Verify the completion marker,
-// manifest, DB/upload directories and every SHA-256 checksum before any mongorestore
-// or uploads copy. There is intentionally no bypass flag.
-const verification = verifyBackupDir(backupDir, { defaultDatabases: defaultDbs });
+// manifest, DB/upload directories, full checksum coverage and every SHA-256 checksum
+// before any mongorestore or uploads copy. There is intentionally no bypass flag.
+const verification = verifyBackupDir(backupDir);
 if (!verification.ok) {
   console.error("Refusing restore: backup verification failed.");
   for (const problem of verification.problems) console.error(`- ${problem}`);
@@ -81,7 +73,7 @@ console.log("CPMIS restore (MongoDB + uploads)");
 console.log(`URI: ${redactMongoUri(uri)}`);
 console.log(`Databases: ${dbs.join(", ")}`);
 console.log(`From: ${backupDir}`);
-console.log(`Verification: passed (${verification.checksums.entries} checksum entries)`);
+console.log(`Verification: passed (${verification.checksums.covered}/${verification.checksums.files} files checksummed)`);
 console.log(`Drop: ${drop}`);
 console.log(`Uploads restore: ${skipUploads ? "skipped" : `-> ${uploadsDest}`}`);
 if (dryRun) console.log("Mode: dry-run (no changes)");
