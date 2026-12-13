@@ -6,7 +6,14 @@ const SERVICE_NAME = "cpmis-api";
 const REDACTED = "[REDACTED]";
 const SENSITIVE_KEY = /(^|_)(password|passwd|pwd|otp|code|token|secret|api[-_]?key|authorization|cookie|set-cookie|session|csrf|access[-_]?token|refresh[-_]?token|client[-_]?secret|database[-_]?url|mongo(?:db)?[-_]?uri|connection[-_]?string|credential|credentials|email|phone|phone[-_]?number|mobile|reset[-_]?code|verification[-_]?code|one[-_]?time[-_]?code)$/i;
 const SENSITIVE_QUERY_KEY = /token|key|secret|password|otp|code|signature|auth|session|cookie|credential|email|phone|mobile|reset|verification/i;
-const SENSITIVE_FREEFORM = /(\b(?:password|passwd|pwd|otp|token|secret|api[-_]?key|authorization|cookie|session|access[-_]?token|refresh[-_]?token|client[-_]?secret|credential|email|phone|mobile|reset[-_]?code|verification[-_]?code|one[-_]?time[-_]?code)\b\s*[:=]\s*)([^\s,;]+)/gi;
+// Quoted/multi-word values (e.g. `Authorization: Bearer <token>`) are redacted to the
+// end of the line/section so a partial value can never be logged.
+const SENSITIVE_FREEFORM = /(\b(?:password|passwd|pwd|otp|token|secret|api[-_]?key|authorization|cookie|session|access[-_]?token|refresh[-_]?token|client[-_]?secret|credential|email|phone|mobile|reset[-_]?code|verification[-_]?code|one[-_]?time[-_]?code)\b(?:["'])?\s*[:=]\s*)["']?(.+?)["']?(?=\s*(?:[,;}\]\n]|$))/gi;
+// URLs/paths inside freeform text (stack traces, error messages) may carry
+// credentials or PII in query strings/fragments. Default-safe: keep the base only.
+// The lookbehind avoids mangling scheme/authority separators in URIs.
+const QUERY_URL = /(?<![A-Za-z0-9_:/])(?:https?:\/\/|\/)[^\s'"<>]*[?#][^\s'"<>]*/g;
+const MAX_STACK_LENGTH = 8192;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -42,8 +49,19 @@ export function sanitizeUrl(value: string): string {
 }
 
 export function sanitizeFreeformText(value: string): string {
-  const scrubbed = /mongodb(\+srv)?:\/\//i.test(value) ? sanitizeMongoUri(value) : value;
-  return scrubbed.replace(SENSITIVE_FREEFORM, (_m, key) => `${key}${REDACTED}`);
+  let text = value;
+  if (/mongodb(\+srv)?:\/\//i.test(text)) {
+    text = sanitizeMongoUri(text);
+    // Strip Mongo URI query strings/fragments (e.g. authSource) while keeping host/db.
+    text = text.replace(/(mongodb(?:\+srv)?:\/\/[^\s?#]*)[?#][^\s]*/gi, "$1");
+  }
+  const withoutQuery = text.replace(QUERY_URL, (match) => sanitizeUrl(match));
+  return withoutQuery.replace(SENSITIVE_FREEFORM, (_m, key) => `${key}${REDACTED}`);
+}
+
+export function sanitizeStack(value: string): string {
+  const out = sanitizeFreeformText(value);
+  return out.length > MAX_STACK_LENGTH ? `${out.slice(0, MAX_STACK_LENGTH)}…` : out;
 }
 
 export function redactValue(value: unknown, keyHint = "", depth = 0): unknown {
@@ -80,7 +98,12 @@ function serializeError(error: unknown) {
     const out: Record<string, unknown> = {
       name: error.name,
       message: redactValue(error.message, "message"),
-      stack: process.env.NODE_ENV === "production" ? undefined : error.stack,
+      stack:
+        process.env.NODE_ENV === "production"
+          ? undefined
+          : error.stack
+            ? sanitizeStack(error.stack)
+            : undefined,
     };
     if (typeof e.code === "string") out.code = e.code;
     if (typeof e.status === "number") out.status = e.status;

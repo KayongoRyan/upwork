@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { logger, redactValue, sanitizeMongoUri, sanitizeUrl } from "../../backend/src/lib/logger";
+import { logger, redactValue, sanitizeFreeformText, sanitizeMongoUri, sanitizeStack, sanitizeUrl } from "../../backend/src/lib/logger";
 import { normalizeRequestId, sanitizeRequestPath } from "../../backend/src/middleware/requestContext.js";
 
 describe("observability redaction", () => {
@@ -39,6 +39,43 @@ describe("observability redaction", () => {
     expect(String(redacted.url)).toBe("/x");
     expect(String(redacted.mongo)).not.toContain("u:p@");
   });
+
+  it("redacts multi-word and quoted freeform secrets", () => {
+    const out = sanitizeFreeformText(
+      'Authorization: Bearer abc.def.ghi, {"password": "hunter2", "ok": true}'
+    );
+    expect(out).not.toContain("abc.def.ghi");
+    expect(out).not.toContain("hunter2");
+    expect(out).toContain("[REDACTED]");
+    expect(out).toContain("true");
+  });
+
+  it("drops URL credentials and query strings in freeform text", () => {
+    const out = sanitizeFreeformText(
+      "fetch https://user:pass@api.example.com/cb?token=abc&x=1 failed"
+    );
+    expect(out).not.toContain("user:pass");
+    expect(out).not.toContain("token=abc");
+    expect(out).toContain("https://api.example.com/cb");
+  });
+
+  it("sanitizes stack traces and drops URL query strings", () => {
+    const out = sanitizeStack(
+      [
+        "Error: request failed password=hunter2 Authorization: Bearer abc.def.ghi",
+        "    at handler (https://app.example.com/callback?code=xyz&state=1:10:5)",
+        "    at run (mongodb://admin:supersecret@mongo:27017/db?authSource=admin)",
+      ].join("\n")
+    );
+    expect(out).not.toContain("hunter2");
+    expect(out).not.toContain("abc.def.ghi");
+    expect(out).not.toContain("supersecret");
+    expect(out).not.toContain("admin:supersecret");
+    expect(out).not.toContain("code=xyz");
+    expect(out).not.toContain("authSource");
+    expect(out).toContain("https://app.example.com/callback");
+    expect(out).toContain("[REDACTED]");
+  });
 });
 
 describe("request context", () => {
@@ -59,13 +96,16 @@ describe("request context", () => {
 describe("structured logger", () => {
   const originalEnv = process.env.NODE_ENV;
   let spy: any;
+  let errorSpy: any;
 
   beforeEach(() => {
     process.env.NODE_ENV = "development";
     spy = vi.spyOn(console, "log").mockImplementation(() => {});
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
   });
   afterEach(() => {
     spy.mockRestore();
+    errorSpy.mockRestore();
     process.env.NODE_ENV = originalEnv;
   });
 
@@ -91,5 +131,41 @@ describe("structured logger", () => {
     expect(entry.meta.authorization).toBe("[REDACTED]");
     // query strings are dropped by default (no token leakage)
     expect(entry.meta.path).toBe("/api/x");
+  });
+
+  it("sanitizes error stacks in development", () => {
+    const err = new Error(
+      "request failed for mongodb://admin:supersecret@mongo:27017/db?authSource=admin"
+    );
+    err.stack = [
+      "Error: request failed password=hunter2 Authorization: Bearer abc.def.ghi",
+      "    at handler (https://app.example.com/callback?code=xyz&state=1:10:5)",
+      "    at run (mongodb://admin:supersecret@mongo:27017/db?authSource=admin)",
+    ].join("\n");
+
+    logger.error("test.failure", err);
+
+    expect(errorSpy).toHaveBeenCalledOnce();
+    const entry = JSON.parse(String(errorSpy.mock.calls[0][0]));
+    const dumped = JSON.stringify(entry);
+    expect(dumped).not.toContain("hunter2");
+    expect(dumped).not.toContain("abc.def.ghi");
+    expect(dumped).not.toContain("supersecret");
+    expect(dumped).not.toContain("admin:supersecret");
+    expect(dumped).not.toContain("code=xyz");
+    expect(dumped).not.toContain("authSource");
+    expect(entry.meta.error.message).toContain("[REDACTED]");
+    expect(entry.meta.error.stack).toContain("[REDACTED]");
+    expect(entry.meta.error.stack).toContain("https://app.example.com/callback");
+  });
+
+  it("omits error stacks in production", () => {
+    process.env.NODE_ENV = "production";
+    logger.error("test.failure", new Error("password=hunter2"));
+
+    expect(errorSpy).toHaveBeenCalledOnce();
+    const entry = JSON.parse(String(errorSpy.mock.calls[0][0]));
+    expect(entry.meta.error.stack).toBeUndefined();
+    expect(JSON.stringify(entry)).not.toContain("hunter2");
   });
 });
