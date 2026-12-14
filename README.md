@@ -79,16 +79,24 @@ Create the local Prometheus metrics-scrape secret (must match `INTERNAL_SERVICE_
 
 ```powershell
 New-Item -ItemType Directory -Force -Path secrets | Out-Null
-Set-Content -Path secrets/internal_service_key -Value '<same-value-as-INTERNAL_SERVICE_KEY>' -NoNewline
+Set-Content -Path secrets/internal_service_key `
+  -Value 'dev-internal-service-key' `
+  -Encoding ascii -NoNewline
 ```
+
+The value must exactly match `INTERNAL_SERVICE_KEY` in `.env.docker`. Use `-Encoding ascii -NoNewline` on Windows PowerShell to avoid UTF-16/BOM/newline issues that can break scrape auth.
 
 Create the local Grafana admin password secret:
 
 ```powershell
-Set-Content -Path secrets/grafana_admin_password -Value '<strong-local-password>' -NoNewline
+Set-Content -Path secrets/grafana_admin_password `
+  -Value '<strong-local-password>' `
+  -Encoding ascii -NoNewline
 ```
 
 `secrets/` is gitignored. Docker Compose/Prometheus/Grafana will fail if required secret files are missing.
+
+Note: Grafana reads the admin password secret when initializing its database. If Grafana already has a persistent `grafana_data` volume/database, changing `secrets/grafana_admin_password` alone will not reset the existing admin password.
 
 ### Build and start
 ```bash

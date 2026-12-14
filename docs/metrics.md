@@ -48,12 +48,16 @@ The worker exposes metrics on a private HTTP listener (`INTERNAL_WORKER_METRICS_
 Prometheus reads the bearer token from a Docker secret file mounted at `/run/secrets/internal_service_key`.
 
 1. Ensure `INTERNAL_SERVICE_KEY` is set in `.env.docker` (local, not committed).
-2. Create the local secret file with **exactly the same value** (no extra quotes, no trailing newline preferred):
+2. Create the local secret file with **exactly the same value**:
 
    ```powershell
    New-Item -ItemType Directory -Force -Path secrets | Out-Null
-   Set-Content -Path secrets/internal_service_key -Value '<same-value-as-INTERNAL_SERVICE_KEY>' -NoNewline
+   Set-Content -Path secrets/internal_service_key `
+     -Value 'dev-internal-service-key' `
+     -Encoding ascii -NoNewline
    ```
+
+   The value must exactly match `INTERNAL_SERVICE_KEY` in `.env.docker`. On Windows PowerShell, use `-Encoding ascii -NoNewline` to avoid UTF-16/BOM/newline issues that can break authentication.
 
 3. The file path is `secrets/internal_service_key` (ignored by git). Do not commit it.
 4. Docker Compose declares the secret in `docker-compose.yml` (`secrets.internal_service_key.file`).
@@ -98,10 +102,14 @@ Create the local admin password secret (PowerShell):
 
 ```powershell
 New-Item -ItemType Directory -Force -Path secrets | Out-Null
-Set-Content -Path secrets/grafana_admin_password -Value '<strong-local-password>' -NoNewline
+Set-Content -Path secrets/grafana_admin_password `
+  -Value '<strong-local-password>' `
+  -Encoding ascii -NoNewline
 ```
 
 `secrets/` is gitignored.
+
+Note: Grafana reads this secret when initializing its database. If Grafana already has a persistent `grafana_data` volume/database, changing `secrets/grafana_admin_password` alone will not reset the existing admin password.
 
 ### Provisioning file locations
 
