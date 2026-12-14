@@ -59,12 +59,12 @@ The app enforces its own 10-minute challenge expiry and 60-second resend throttl
 
 ## Run with Docker (Compose)
 
-This runs the full local stack as containers (no app redesign): `frontend` (Next.js custom 5-port server), `api` (Express), `internal` (FastAPI), `worker` (Python worker, same image as `internal`), `mongo` (single-node replica set), and `prometheus` (metrics scraper, localhost UI only).
+This runs the full local stack as containers (no app redesign): `frontend` (Next.js custom 5-port server), `api` (Express), `internal` (FastAPI), `worker` (Python worker, same image as `internal`), `mongo` (single-node replica set), `prometheus` (metrics scraper, localhost UI only), and `grafana` (provisioned dashboards, localhost UI only).
 
 ### Prerequisites
 - Docker Desktop / Docker Engine with Docker Compose v2 (`docker compose`)
 - A local `.env.docker` file (do not commit secrets)
-- A local Prometheus scrape secret file (do not commit secrets)
+- Local secret files under `secrets/` (do not commit secrets): Prometheus scrape key and Grafana admin password
 
 ### Environment setup
 Create your local Docker env file from the example:
@@ -82,7 +82,13 @@ New-Item -ItemType Directory -Force -Path secrets | Out-Null
 Set-Content -Path secrets/internal_service_key -Value '<same-value-as-INTERNAL_SERVICE_KEY>' -NoNewline
 ```
 
-`secrets/` is gitignored. Docker Compose/Prometheus will fail if this file is missing (no unauthenticated fallback).
+Create the local Grafana admin password secret:
+
+```powershell
+Set-Content -Path secrets/grafana_admin_password -Value '<strong-local-password>' -NoNewline
+```
+
+`secrets/` is gitignored. Docker Compose/Prometheus/Grafana will fail if required secret files are missing.
 
 ### Build and start
 ```bash
@@ -120,10 +126,13 @@ The frontend BFF reaches Express via `CPMIS_API_URL=http://api:4000` on the Dock
 
 Prometheus UI (localhost only): http://localhost:9090 (targets: http://localhost:9090/targets). Prometheus runs on the private `backend-net` and scrapes API/internal/worker metrics; it is not exposed publicly.
 
+Grafana UI (localhost only): http://localhost:3005 (admin login required; password from `secrets/grafana_admin_password`). Dashboards are provisioned automatically from `docker/grafana/`.
+
 ### Persistent volumes
 - `mongo_data` / `mongo_config`: MongoDB replica-set data/config (persists across container restarts/recreates).
 - `uploads_data`: local document uploads mounted at `/app/data/uploads` (persists across API/frontend container recreation).
 - `prometheus_data`: Prometheus TSDB data (persists across Prometheus container restarts/recreates).
+- `grafana_data`: Grafana state (persists across Grafana container restarts/recreates; dashboards are also provisioned from repo files).
 
 ### Reset local MongoDB data (destructive)
 This deletes local Docker MongoDB data (all portal DBs and internal DB state) and uploaded-file volume data if you remove volumes.

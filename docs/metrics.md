@@ -78,6 +78,69 @@ Invoke-RestMethod http://localhost:9090/api/v1/targets |
 
 Expected healthy targets: `cpmis-api`, `cpmis-internal`, `cpmis-worker` all `up`.
 
+## Grafana (Phase 5.2.3)
+
+### Architecture
+
+- **Grafana** runs as a Docker Compose service (`grafana/grafana:11.2.2`, pinned) on `backend-net` only.
+- It connects to Prometheus via server-side/proxy access at `http://prometheus:9090` (provisioned datasource; not browser-direct).
+- Dashboards and datasource are **file-provisioned** from the repository at startup (no manual UI setup required).
+- Grafana state is persisted in the named Docker volume `grafana_data`; dashboards remain available after recreation because provisioning files are mounted from the repo.
+
+### Local access / security
+
+- **UI (localhost only):** http://localhost:3005 (container listens on 3000; host binding is `127.0.0.1:3005:3000`).
+- **Authentication required:** anonymous access disabled (`GF_AUTH_ANONYMOUS_ENABLED=false`), sign-up/org creation disabled.
+- **Admin password:** supplied via Docker secret file `secrets/grafana_admin_password`, mounted as `/run/secrets/grafana_admin_password` and referenced by `GF_SECURITY_ADMIN_PASSWORD__FILE`.
+- **No default credentials committed.** Do not print passwords in logs.
+
+Create the local admin password secret (PowerShell):
+
+```powershell
+New-Item -ItemType Directory -Force -Path secrets | Out-Null
+Set-Content -Path secrets/grafana_admin_password -Value '<strong-local-password>' -NoNewline
+```
+
+`secrets/` is gitignored.
+
+### Provisioning file locations
+
+- Datasource: `docker/grafana/provisioning/datasources/prometheus.yml` (Prometheus, uid `cpmis-prometheus`, default, proxy access).
+- Dashboard provider: `docker/grafana/provisioning/dashboards/dashboards.yml` (loads from `/var/lib/grafana/dashboards`, folder `CPMIS`).
+- Dashboard JSON files: `docker/grafana/dashboards/`
+  - `cpmis-api.json` (`uid: cpmis-api`) — **CPMIS API Performance**.
+  - `cpmis-worker.json` (`uid: cpmis-worker`) — **CPMIS Worker Monitoring**.
+  - `cpmis-service-health.json` (`uid: cpmis-service-health`) — **CPMIS Service Health**.
+  - `cpmis-internal-service.json` (`uid: cpmis-internal-service`) — **CPMIS Internal Service**.
+
+### Dashboard purpose
+
+- **CPMIS API Performance:** Express request rate, total requests over selected range, 4xx/5xx rates, P50/P95/P99 latency, request rate by route/method. Uses `cpmis_api_http_requests_total` and `cpmis_api_http_request_duration_seconds_bucket`.
+- **CPMIS Worker Monitoring:** completed/failed/retried jobs per minute, job execution P50/P95 latency, outcomes by job type, coordinator heartbeat successes/failures, worker scrape availability (`up`). Uses `cpmis_worker_jobs_total`, `cpmis_worker_job_duration_seconds_bucket`, `cpmis_worker_heartbeats_total`, `up`. Distinguishes retry-scheduled outcomes from terminal failures; scrape `up` does not prove job processing is healthy.
+- **CPMIS Service Health:** scrape availability for `cpmis-api`/`cpmis-internal`/`cpmis-worker`, overall availability, API/internal 4xx/5xx rates and 5xx ratios, current scrape health. Uses `up` and HTTP request counters. Scrape availability does not prove full business functionality.
+- **CPMIS Internal Service:** FastAPI internal request throughput, 4xx/5xx rates, P50/P95/P99 latency, request rate by route/method. Uses `cpmis_internal_http_requests_total` and `cpmis_internal_http_request_duration_seconds_bucket`.
+
+### How to change dashboard definitions
+
+1. Edit the JSON in `docker/grafana/dashboards/`.
+2. Keep stable `uid` values (or Grafana will treat it as a new dashboard).
+3. Restart Grafana to reload provisioned files: `docker compose --env-file .env.docker restart grafana`.
+4. If a provisioned dashboard was edited in UI while `allowUiUpdates` is false, repo JSON remains the source of truth on reload.
+
+### Verify Prometheus data-source connectivity
+
+- Grafana UI: Connections/Data sources/Prometheus -> "Save & test" should report success (or check provisioning logs).
+- API check (after login session/cookie not needed if using basic auth): `curl -u admin:<password> http://localhost:3005/api/datasources` should show Prometheus with uid `cpmis-prometheus`.
+- Prometheus targets must be `up` at http://localhost:9090/targets.
+
+### Restart Grafana after provisioning changes
+
+```powershell
+docker compose --env-file .env.docker restart grafana
+``` 
+
+For a clean state (destructive to Grafana UI state only): `docker compose --env-file .env.docker down` then `up -d` (keep volumes) or remove `grafana_data` volume only if intentionally resetting Grafana state.
+
 ## Example PromQL queries
 
 ```promql
@@ -158,7 +221,12 @@ Label values:
 - **`up` shows target but rate queries empty:** no traffic/jobs yet. Generate real API requests and process a real worker job, then re-query.
 - **Metrics endpoint 503:** `INTERNAL_SERVICE_KEY` not configured in the target service environment.
 - **Metrics endpoint 401:** missing/invalid `X-Internal-Service-Key` or bearer token.
-- **UI not reachable:** Prometheus is bound to `127.0.0.1:9090` only; use `http://localhost:9090` from the host.
+- **Prometheus UI not reachable:** Prometheus is bound to `127.0.0.1:9090` only; use `http://localhost:9090` from the host.
+- **Grafana UI not reachable:** Grafana is bound to `127.0.0.1:3005` only; use `http://localhost:3005`.
+- **Grafana login fails:** ensure `secrets/grafana_admin_password` exists and matches the intended admin password; recreate/restart Grafana if changed.
+- **Grafana datasource shows error:** confirm Prometheus is healthy (`http://localhost:9090/-/healthy`) and targets are up; datasource URL must be `http://prometheus:9090` (server-side, backend-net).
+- **Dashboard panels empty:** check selected time range, confirm Prometheus has data (`up` and metric queries), generate real traffic/jobs, and verify metric names/labels were not renamed.
+- **Provisioning changes not visible:** restart Grafana (`docker compose --env-file .env.docker restart grafana`); check Grafana logs for provisioning errors.
 
 ## Non-goals / safety notes
 
