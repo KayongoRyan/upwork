@@ -147,7 +147,29 @@ Note: Grafana reads this secret when initializing its database. If Grafana alrea
 docker compose --env-file .env.docker restart grafana
 ``` 
 
-For a clean state (destructive to Grafana UI state only): `docker compose --env-file .env.docker down` then `up -d` (keep volumes) or remove `grafana_data` volume only if intentionally resetting Grafana state.
+### Grafana admin password reset (safe)
+
+`GF_SECURITY_ADMIN_PASSWORD__FILE` is applied when Grafana **initializes its database** (first start on an empty `grafana_data` volume). Changing `secrets/grafana_admin_password` alone does **not** reset the admin password for an existing persistent Grafana database.
+
+**Safe reset (keeps MongoDB/uploads/Prometheus data):**
+
+1. Update the local secret file (ASCII, no newline) so future fresh initializations match:
+   ```powershell
+   Set-Content -Path secrets/grafana_admin_password -Value '<new-strong-password>' -Encoding ascii -NoNewline
+   ```
+2. Reset the password in the existing Grafana database (no volumes deleted):
+   ```powershell
+   docker compose --env-file .env.docker exec grafana grafana cli admin reset-admin-password '<new-strong-password>'
+   ```
+3. If you intentionally want a full Grafana-only reset (destroys Grafana users/UI state only; dashboards are re-provisioned from repo files), remove **only** the Grafana container/volume (do **not** use `docker compose down -v`):
+   ```powershell
+   docker compose --env-file .env.docker stop grafana
+   docker compose --env-file .env.docker rm -f grafana
+   docker volume rm cpmis_grafana_data
+   docker compose --env-file .env.docker up -d grafana
+   ```
+
+Do not run `docker compose down -v` for a password reset; it deletes MongoDB/upload/Prometheus volumes too.
 
 ## Example PromQL queries
 

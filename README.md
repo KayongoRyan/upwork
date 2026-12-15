@@ -96,7 +96,7 @@ Set-Content -Path secrets/grafana_admin_password `
 
 `secrets/` is gitignored. Docker Compose/Prometheus/Grafana will fail if required secret files are missing.
 
-Note: Grafana reads the admin password secret when initializing its database. If Grafana already has a persistent `grafana_data` volume/database, changing `secrets/grafana_admin_password` alone will not reset the existing admin password.
+Note: Grafana reads the admin password secret when initializing its database. If Grafana already has a persistent `grafana_data` volume/database, changing `secrets/grafana_admin_password` alone will not reset the existing admin password. See [`docs/metrics.md`](docs/metrics.md) for the safe password-reset procedure (does not delete MongoDB/upload/Prometheus data).
 
 ### Build and start
 ```bash
