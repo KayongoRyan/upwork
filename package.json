@@ -16,7 +16,13 @@
         "backup:mongo": "node backend/scripts/backup-mongo.mjs",
         "restore:mongo": "node backend/scripts/restore-mongo.mjs",
         "mongo:rs": "node backend/scripts/mongo-replicaset.mjs",
-        "test:integration:rs": "node backend/scripts/run-integration-rs.mjs"
+        "test:integration:rs": "node backend/scripts/run-integration-rs.mjs",
+        "validate:prometheus": "node scripts/validate-prometheus.mjs",
+        "validate:prometheus:config": "node scripts/validate-prometheus.mjs config",
+        "validate:prometheus:rules": "node scripts/validate-prometheus.mjs rules",
+        "validate:prometheus:tests": "node scripts/validate-prometheus.mjs test",
+        "validate:alertmanager": "node scripts/validate-alertmanager.mjs",
+        "validate:monitoring": "node scripts/validate-prometheus.mjs && node scripts/validate-alertmanager.mjs"
     },
     "dependencies": {
         "@hookform/resolvers": "^7.0.3",

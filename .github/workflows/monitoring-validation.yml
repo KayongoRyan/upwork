@@ -1,0 +1,34 @@
+﻿name: monitoring-validation
+
+on:
+  push:
+    paths:
+      - "docker/prometheus/**"
+      - "docker/alertmanager/**"
+      - "scripts/validate-prometheus.mjs"
+      - "scripts/validate-alertmanager.mjs"
+      - ".github/workflows/monitoring-validation.yml"
+  pull_request:
+    paths:
+      - "docker/prometheus/**"
+      - "docker/alertmanager/**"
+      - "scripts/validate-prometheus.mjs"
+      - "scripts/validate-alertmanager.mjs"
+      - ".github/workflows/monitoring-validation.yml"
+  workflow_dispatch:
+
+jobs:
+  validate-monitoring:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Validate Prometheus config/rules/tests (promtool)
+        run: node scripts/validate-prometheus.mjs
+
+      - name: Validate Alertmanager config (amtool)
+        run: node scripts/validate-alertmanager.mjs

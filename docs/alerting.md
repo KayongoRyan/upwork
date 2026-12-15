@@ -24,15 +24,16 @@ No Kubernetes, message broker, or new backend services are introduced. Existing 
 - Alertmanager/Prometheus/Grafana UIs are localhost-bound only (`127.0.0.1`); services run on private `backend-net`.
 - Existing metrics endpoint authentication is unchanged (`X-Internal-Service-Key` or `Authorization: Bearer <INTERNAL_SERVICE_KEY>` for API/internal `/metrics`).
 - Do not print secrets in logs/commands. Use placeholder values in committed config.
+- Placeholder SMTP settings (`smtp.example.invalid`, `ops@example.invalid`) are intentional and **do not deliver email**. Email delivery is only possible after real SMTP config + real secret + real recipient are configured and tested.
 
 ## SMTP secret/setup (Windows PowerShell)
 
-Create the local secret file (ASCII, no newline):
+Create the local secret file (ASCII, no newline, no real value in git):
 
 ```powershell
 New-Item -ItemType Directory -Force -Path secrets | Out-Null
 Set-Content -Path secrets/alertmanager_smtp_password `
-  -Value 'replace-with-smtp-password' `
+  -Value '<smtp-app-password>' `
   -Encoding ascii -NoNewline
 ```
 
@@ -40,10 +41,11 @@ Then configure real SMTP settings in `docker/alertmanager/alertmanager.yml`:
 - `global.smtp_smarthost` (e.g. `smtp.example.com:587`)
 - `global.smtp_from`
 - `global.smtp_auth_username`
-- receiver `email_configs[].to`
+- receiver `email_configs[].to` (real recipient)
 - keep `smtp_auth_password_file: /run/secrets/alertmanager_smtp_password`
+- keep `smtp_require_tls: true` unless your provider requires a different setting
 
-The committed config uses placeholder recipient/SMTP host values (`ops@example.invalid`, `smtp.example.invalid`) so no real destination is assumed.
+The committed config uses placeholder recipient/SMTP host values (`ops@example.invalid`, `smtp.example.invalid`) so no real destination is assumed. **Placeholder SMTP settings do not deliver email** and should not be reported as delivery-tested.
 
 ## Alert catalog
 
@@ -125,6 +127,68 @@ docker compose --env-file .env.docker stop alertmanager
 docker compose --env-file .env.docker start alertmanager
 ```
 
+## Repeatable validation commands (Prometheus-native / Alertmanager)
+
+These commands run against the **actual committed files** and use pinned image versions.
+
+### npm scripts (cross-platform)
+
+```powershell
+npm run validate:prometheus:config
+npm run validate:prometheus:rules
+npm run validate:prometheus:tests
+npm run validate:alertmanager
+# or all monitoring validation
+npm run validate:monitoring
+```
+
+### Exact Docker/Windows PowerShell commands
+
+Prometheus config (includes rule-file reference validation):
+
+```powershell
+docker run --rm `
+  -v "${PWD}/docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro" `
+  -v "${PWD}/docker/prometheus/rules:/etc/prometheus/rules:ro" `
+  -v "${PWD}/secrets/internal_service_key:/run/secrets/internal_service_key:ro" `
+  --entrypoint promtool prom/prometheus:v2.54.1 `
+  check config /etc/prometheus/prometheus.yml
+```
+
+Prometheus rule syntax:
+
+```powershell
+docker run --rm `
+  -v "${PWD}/docker/prometheus/rules:/etc/prometheus/rules:ro" `
+  --entrypoint promtool prom/prometheus:v2.54.1 `
+  check rules /etc/prometheus/rules/cpmis-alerts.yml
+```
+
+Prometheus rule unit tests (firing/resolution/low-traffic/labels):
+
+```powershell
+docker run --rm `
+  -v "${PWD}/docker/prometheus/rules:/etc/prometheus/rules:ro" `
+  -v "${PWD}/docker/prometheus/rule-tests:/etc/prometheus/rule-tests:ro" `
+  --entrypoint promtool prom/prometheus:v2.54.1 `
+  test rules /etc/prometheus/rule-tests/cpmis-alerts.test.yml
+```
+
+Alertmanager config validation (pinned v0.27.0):
+
+```powershell
+docker run --rm `
+  -v "${PWD}/docker/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro" `
+  -v "${PWD}/secrets/alertmanager_smtp_password:/run/secrets/alertmanager_smtp_password:ro" `
+  --entrypoint amtool prom/alertmanager:v0.27.0 `
+  check-config /etc/alertmanager/alertmanager.yml
+```
+
+Notes:
+- `promtool check config` needs the Prometheus scrape secret file mounted because the config references `credentials_file: /run/secrets/internal_service_key`.
+- `amtool check-config` needs the Alertmanager SMTP secret file mounted because the config references `smtp_auth_password_file`.
+- The npm scripts create a temporary placeholder secret file only for validation when a local real secret is absent; they do not print secrets.
+
 ## Accessing UIs (localhost only)
 
 - Prometheus: http://localhost:9090 (alerts: http://localhost:9090/alerts, rules: http://localhost:9090/api/v1/rules)
@@ -143,18 +207,61 @@ Alertmanager:
 Invoke-RestMethod http://localhost:9093/api/v2/alerts | ConvertTo-Json -Depth 6
 ```
 
-## Testing an alert safely
+## Testing an alert safely (firing, receiving, resolving, inhibition)
 
-Use a controlled, reversible test and clean up immediately.
+Use a controlled, reversible test and clean up immediately. Do not use destructive actions against MongoDB/upload/Prometheus/Grafana volumes.
 
-Example (safe, local): temporarily stop a non-critical scrape target in a dev environment or use a temporary rule file change in a throwaway branch. Prefer a temporary test rule (e.g. `vector(1)` firing) only in local testing, then remove it.
+### Safe controlled firing/receiving/resolution test
 
-Suggested safe runtime check:
-1. Confirm rules loaded in Prometheus `/api/v1/rules`.
-2. Confirm Alertmanager reachable in Prometheus runtime/config and Alertmanager status API.
-3. For a real firing test, use a temporary test-only rule with short `for` duration, observe **firing** in Prometheus and alert present in Alertmanager, then remove the rule and reload/restart Prometheus; confirm alert resolves.
+1. Confirm baseline rules are loaded and healthy:
+   ```powershell
+   Invoke-RestMethod http://127.0.0.1:9090/api/v1/rules | ConvertTo-Json -Depth 6
+   Invoke-RestMethod http://127.0.0.1:9090/api/v1/alertmanagers | ConvertTo-Json -Depth 6
+   ```
+2. Create a temporary rule file (remove after test), e.g. `docker/prometheus/rules/zz-manual-test.yml`:
+   ```yaml
+   groups:
+     - name: cpmis.test
+       rules:
+         - alert: CpmisManualTestAlert
+           expr: vector(1)
+           for: 15s
+           labels:
+             severity: warning
+             service: cpmis-api
+             category: manual-test
+           annotations:
+             summary: "CPMIS manual test alert"
+             description: "Temporary test alert. Remove after verification."
+   ```
+3. Reload Prometheus: `docker compose --env-file .env.docker exec -T prometheus kill -HUP 1`
+4. Wait past the `for` duration and confirm `firing` in Prometheus (`/api/v1/rules`) and **active** in Alertmanager (`/api/v2/alerts`).
+5. Resolve safely by changing the expression to non-firing (`expr: vector(1) == 0`) and reloading Prometheus; confirm Prometheus shows `inactive` and Alertmanager no longer shows the alert active.
+6. Delete the temporary rule file and reload Prometheus.
 
-Do not use destructive actions against MongoDB/upload/Prometheus/Grafana volumes.
+### Safe inhibition verification (critical suppresses warning)
+
+Use a temporary rule pair in a temp file (same `service` and `category`, different severities), then remove:
+```yaml
+groups:
+  - name: cpmis.test.inhibit
+    rules:
+      - alert: CpmisManualWarn
+        expr: vector(1)
+        for: 15s
+        labels: {severity: warning, service: cpmis-api, category: manual-test}
+        annotations: {summary: "warn", description: "temp"}
+      - alert: CpmisManualCrit
+        expr: vector(1)
+        for: 15s
+        labels: {severity: critical, service: cpmis-api, category: manual-test}
+        annotations: {summary: "crit", description: "temp"}
+```
+After reload/wait, verify Alertmanager shows the critical alert active and the warning inhibited (`status.inhibitedBy` non-empty for the warning). Remove the temp file and reload.
+
+### SMTP delivery test (only when real SMTP is configured)
+
+Only run when real SMTP host/from/username/recipient and `secrets/alertmanager_smtp_password` are configured. Trigger a controlled alert, confirm it appears in Alertmanager, then verify receipt at the real recipient mailbox. If SMTP is not configured, report delivery as **not tested** (configuration validation is not delivery proof).
 
 ## Investigating failed notifications
 
