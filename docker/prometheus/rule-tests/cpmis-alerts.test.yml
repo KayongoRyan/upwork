@@ -82,3 +82,248 @@ tests:
       - eval_time: 20m
         alertname: CpmisApiHigh5xxErrorRateCritical
         exp_alerts: []
+
+  - name: api-low-traffic-suppresses-5xx-alerts
+    interval: 1m
+    input_series:
+      - series: 'cpmis_api_http_requests_total{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/health",status_class="2xx"}'
+        values: '0+0x20'
+      - series: 'cpmis_api_http_requests_total{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/health",status_class="5xx"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CpmisApiHigh5xxErrorRateWarning
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: CpmisApiHigh5xxErrorRateCritical
+        exp_alerts: []
+
+  - name: api-p95-low-traffic-suppressed
+    interval: 1m
+    input_series:
+      - series: 'cpmis_api_http_requests_total{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/health",status_class="2xx"}'
+        values: '0+0x20'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/health",status_class="2xx",le="0.005"}'
+        values: '0+0x20'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/health",status_class="2xx",le="0.01"}'
+        values: '0+0x20'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/health",status_class="2xx",le="0.025"}'
+        values: '0+0x20'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/health",status_class="2xx",le="0.05"}'
+        values: '0+0x20'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/health",status_class="2xx",le="0.1"}'
+        values: '0+0x20'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/health",status_class="2xx",le="0.25"}'
+        values: '0+0x20'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/health",status_class="2xx",le="0.5"}'
+        values: '0+0x20'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/health",status_class="2xx",le="1"}'
+        values: '0+0x20'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/health",status_class="2xx",le="2.5"}'
+        values: '0+0x20'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/health",status_class="2xx",le="5"}'
+        values: '0+1x20'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/health",status_class="2xx",le="10"}'
+        values: '0+1x20'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/health",status_class="2xx",le="+Inf"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CpmisApiHighP95LatencyWarning
+        exp_alerts: []
+
+  - name: api-p95-latency-fires-and-resolves
+    interval: 1m
+    input_series:
+      - series: 'cpmis_api_http_requests_total{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/projects",status_class="2xx"}'
+        values: '0+10x30'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/projects",status_class="2xx",le="0.005"}'
+        values: '0+0x30'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/projects",status_class="2xx",le="0.01"}'
+        values: '0+0x30'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/projects",status_class="2xx",le="0.025"}'
+        values: '0+0x30'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/projects",status_class="2xx",le="0.05"}'
+        values: '0+0x30'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/projects",status_class="2xx",le="0.1"}'
+        values: '0+1x10 10+10x20'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/projects",status_class="2xx",le="0.25"}'
+        values: '0+1x10 10+10x20'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/projects",status_class="2xx",le="0.5"}'
+        values: '0+1x10 10+10x20'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/projects",status_class="2xx",le="1"}'
+        values: '0+1x10 10+10x20'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/projects",status_class="2xx",le="2.5"}'
+        values: '0+1x10 10+10x20'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/projects",status_class="2xx",le="5"}'
+        values: '0+10x30'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/projects",status_class="2xx",le="10"}'
+        values: '0+10x30'
+      - series: 'cpmis_api_http_request_duration_seconds_bucket{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/projects",status_class="2xx",le="+Inf"}'
+        values: '0+10x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CpmisApiHighP95LatencyWarning
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: cpmis-api
+            exp_annotations:
+              summary: "CPMIS API P95 latency is high"
+              description: "API P95 request latency is above 2 seconds for 5 minutes (with minimum traffic guard > 0.1 req/s). Check slow routes, DB load, and downstream/internal service latency. Current P95 is 4.861111111111111s."
+      - eval_time: 25m
+        alertname: CpmisApiHighP95LatencyWarning
+        exp_alerts: []
+
+  - name: internal-5xx-ratio-fires-resolves-and-low-traffic-suppressed
+    interval: 1m
+    input_series:
+      - series: 'cpmis_internal_http_requests_total{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/health",status_class="2xx"}'
+        values: '0+10x20'
+      - series: 'cpmis_internal_http_requests_total{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/health",status_class="5xx"}'
+        values: '0+2x10 20+0x10'
+      # low traffic series (separate job instance labels would conflict; use a separate test instead)
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CpmisInternalHigh5xxErrorRateWarning
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: cpmis-internal
+            exp_annotations:
+              summary: "CPMIS internal service 5xx error ratio is elevated"
+              description: "Internal FastAPI 5xx responses exceed 5% of total requests for 5 minutes (with minimum traffic guard > 0.05 req/s). Investigate internal service logs and failing endpoints. Current ratio is 16.67%."
+      - eval_time: 20m
+        alertname: CpmisInternalHigh5xxErrorRateWarning
+        exp_alerts: []
+
+  - name: internal-5xx-low-traffic-suppressed
+    interval: 1m
+    input_series:
+      - series: 'cpmis_internal_http_requests_total{job="cpmis-internal",instance="internal:4010",service="internal",method="POST",route="/jobs",status_class="2xx"}'
+        values: '0+0x20'
+      - series: 'cpmis_internal_http_requests_total{job="cpmis-internal",instance="internal:4010",service="internal",method="POST",route="/jobs",status_class="5xx"}'
+        values: '0+0.5x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CpmisInternalHigh5xxErrorRateWarning
+        exp_alerts: []
+
+  - name: internal-p95-latency-fires-and-resolves
+    interval: 1m
+    input_series:
+      - series: 'cpmis_internal_http_requests_total{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/jobs/{job_id}",status_class="2xx"}'
+        values: '0+10x30'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/jobs/{job_id}",status_class="2xx",le="0.005"}'
+        values: '0+0x30'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/jobs/{job_id}",status_class="2xx",le="0.01"}'
+        values: '0+0x30'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/jobs/{job_id}",status_class="2xx",le="0.025"}'
+        values: '0+0x30'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/jobs/{job_id}",status_class="2xx",le="0.05"}'
+        values: '0+0x30'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/jobs/{job_id}",status_class="2xx",le="0.1"}'
+        values: '0+1x10 10+10x20'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/jobs/{job_id}",status_class="2xx",le="0.25"}'
+        values: '0+1x10 10+10x20'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/jobs/{job_id}",status_class="2xx",le="0.5"}'
+        values: '0+1x10 10+10x20'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/jobs/{job_id}",status_class="2xx",le="1"}'
+        values: '0+1x10 10+10x20'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/jobs/{job_id}",status_class="2xx",le="2.5"}'
+        values: '0+1x10 10+10x20'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/jobs/{job_id}",status_class="2xx",le="5"}'
+        values: '0+10x30'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/jobs/{job_id}",status_class="2xx",le="10"}'
+        values: '0+10x30'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/jobs/{job_id}",status_class="2xx",le="+Inf"}'
+        values: '0+10x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CpmisInternalHighP95LatencyWarning
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: cpmis-internal
+            exp_annotations:
+              summary: "CPMIS internal service P95 latency is high"
+              description: "Internal FastAPI P95 latency is above 2 seconds for 5 minutes (with minimum traffic guard > 0.05 req/s). Check internal service load, DB operations, and long-running handlers. Current P95 is 4.861111111111111s."
+      - eval_time: 25m
+        alertname: CpmisInternalHighP95LatencyWarning
+        exp_alerts: []
+
+  - name: internal-p95-low-traffic-suppressed
+    interval: 1m
+    input_series:
+      - series: 'cpmis_internal_http_requests_total{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/ready",status_class="2xx"}'
+        values: '0+0x20'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/ready",status_class="2xx",le="0.005"}'
+        values: '0+0x20'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/ready",status_class="2xx",le="0.01"}'
+        values: '0+0x20'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/ready",status_class="2xx",le="0.025"}'
+        values: '0+0x20'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/ready",status_class="2xx",le="0.05"}'
+        values: '0+0x20'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/ready",status_class="2xx",le="0.1"}'
+        values: '0+0x20'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/ready",status_class="2xx",le="0.25"}'
+        values: '0+0x20'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/ready",status_class="2xx",le="0.5"}'
+        values: '0+0x20'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/ready",status_class="2xx",le="1"}'
+        values: '0+0x20'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/ready",status_class="2xx",le="2.5"}'
+        values: '0+0x20'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/ready",status_class="2xx",le="5"}'
+        values: '0+1x20'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/ready",status_class="2xx",le="10"}'
+        values: '0+1x20'
+      - series: 'cpmis_internal_http_request_duration_seconds_bucket{job="cpmis-internal",instance="internal:4010",service="internal",method="GET",route="/ready",status_class="2xx",le="+Inf"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CpmisInternalHighP95LatencyWarning
+        exp_alerts: []
+
+  - name: worker-terminal-failures-fire-and-resolve
+    interval: 1m
+    input_series:
+      - series: 'cpmis_worker_jobs_total{job="cpmis-worker",instance="worker:4020",service="worker",job_type="internal.echo",outcome="failed"}'
+        values: '0+1x10 10+0x25'
+      - series: 'cpmis_worker_jobs_total{job="cpmis-worker",instance="worker:4020",service="worker",job_type="internal.echo",outcome="completed"}'
+        values: '0+1x35'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CpmisWorkerRepeatedJobFailuresWarning
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: cpmis-worker
+            exp_annotations:
+              summary: "CPMIS worker has repeated terminal job failures"
+              description: "The worker recorded 3 or more terminal job failures (outcome=failed) in a 15-minute window for 5 minutes. Retries scheduled are tracked separately as outcome=retried. Inspect worker logs/job records for failing job types and error codes. Failed jobs in window: 10."
+      - eval_time: 35m
+        alertname: CpmisWorkerRepeatedJobFailuresWarning
+        exp_alerts: []
+
+  - name: worker-heartbeat-failures-fire-and-resolve
+    interval: 1m
+    input_series:
+      - series: 'cpmis_worker_heartbeats_total{job="cpmis-worker",instance="worker:4020",service="worker",result="failure"}'
+        values: '0+1x10 10+0x25'
+      - series: 'cpmis_worker_heartbeats_total{job="cpmis-worker",instance="worker:4020",service="worker",result="success"}'
+        values: '0+10x35'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CpmisWorkerHeartbeatFailuresWarning
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: cpmis-worker
+            exp_annotations:
+              summary: "CPMIS worker coordinator heartbeats are failing"
+              description: "The worker recorded 2 or more coordinator heartbeat failures (result=failure) in a 10-minute window for 5 minutes. This can indicate coordinator/DB connectivity or worker coordination issues. Check worker and internal service logs. Failures in window: 10."
+      - eval_time: 30m
+        alertname: CpmisWorkerHeartbeatFailuresWarning
+        exp_alerts: []
