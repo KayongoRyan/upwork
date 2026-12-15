@@ -1,0 +1,84 @@
+﻿rule_files:
+  - ../rules/cpmis-alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: service-availability
+    interval: 1m
+    input_series:
+      - series: 'up{job="cpmis-api",instance="api:4000",service="api"}'
+        values: '0+0x5'
+      - series: 'up{job="cpmis-internal",instance="internal:4010",service="internal"}'
+        values: '0+0x5'
+      - series: 'up{job="cpmis-worker",instance="worker:4020",service="worker"}'
+        values: '0+0x5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: CpmisApiTargetDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: cpmis-api
+              job: cpmis-api
+              instance: api:4000
+            exp_annotations:
+              summary: "CPMIS API metrics target is unavailable"
+              description: "Prometheus cannot scrape the cpmis-api target (job=cpmis-api) for more than 1 minute. This indicates the metrics endpoint/scrape target is unavailable (service down, network/auth issue, or target not responding). Check api container health/logs and Prometheus target status."
+      - eval_time: 1m
+        alertname: CpmisInternalTargetDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: cpmis-internal
+              job: cpmis-internal
+              instance: internal:4010
+            exp_annotations:
+              summary: "CPMIS internal service metrics target is unavailable"
+              description: "Prometheus cannot scrape the cpmis-internal target (job=cpmis-internal) for more than 1 minute. This indicates the internal metrics endpoint/scrape target is unavailable. Check internal container health/logs and Prometheus target status."
+      - eval_time: 2m
+        alertname: CpmisWorkerMetricsTargetDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: cpmis-worker
+              job: cpmis-worker
+              instance: worker:4020
+            exp_annotations:
+              summary: "CPMIS worker metrics target is unavailable"
+              description: "Prometheus cannot scrape the cpmis-worker target (job=cpmis-worker) for more than 2 minutes. This means worker metrics visibility is lost (scrape/endpoint/network issue). It does NOT by itself prove the worker process has stopped processing jobs; check worker container health/logs and Prometheus target status."
+
+  - name: api-5xx-ratio-fires-and-resolves
+    interval: 1m
+    input_series:
+      - series: 'cpmis_api_http_requests_total{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/health",status_class="2xx"}'
+        values: '0+10x20'
+      - series: 'cpmis_api_http_requests_total{job="cpmis-api",instance="api:4000",service="api",method="GET",route="/api/v1/health",status_class="5xx"}'
+        values: '0+5x10 50+0x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: CpmisApiHigh5xxErrorRateWarning
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: cpmis-api
+              category: api-5xx
+            exp_annotations:
+              summary: "CPMIS API 5xx error ratio is elevated"
+              description: "API 5xx responses exceed 5% of total requests for 5 minutes (with minimum traffic guard > 0.1 req/s). Investigate recent deployments, logs, and failing routes. Current ratio is 33.33%."
+      - eval_time: 8m
+        alertname: CpmisApiHigh5xxErrorRateCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: cpmis-api
+              category: api-5xx
+            exp_annotations:
+              summary: "CPMIS API 5xx error ratio is critically high"
+              description: "API 5xx responses exceed 15% of total requests for 5 minutes (with minimum traffic guard > 0.1 req/s). User-facing failures are likely. Investigate API errors/logs immediately. Current ratio is 33.33%."
+      - eval_time: 20m
+        alertname: CpmisApiHigh5xxErrorRateWarning
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: CpmisApiHigh5xxErrorRateCritical
+        exp_alerts: []

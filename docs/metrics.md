@@ -258,11 +258,15 @@ Label values:
 - **Dashboard panels empty:** check selected time range, confirm Prometheus has data (`up` and metric queries), generate real traffic/jobs, and verify metric names/labels were not renamed.
 - **Provisioning changes not visible:** restart Grafana (`docker compose --env-file .env.docker restart grafana`); check Grafana logs for provisioning errors.
 
+## Alerting (Phase 5.2.4)
+
+Prometheus alert rules and Alertmanager routing are configured. See [`docs/alerting.md`](docs/alerting.md) for the alert catalog, PromQL, SMTP secret setup, validation, and troubleshooting.
+
 ## Non-goals / safety notes
 
 - No default process metrics are enabled; emitted metrics are limited to the names documented above.
 - Metrics are not persisted to MongoDB.
 - Health/readiness endpoints remain separate (`/health`, `/ready`); metrics do not replace them.
-- No Kubernetes manifests, Grafana dashboards, or Prometheus alert rules are added in this task.
+- No Kubernetes manifests are added. Grafana dashboards (Phase 5.2.3) and Prometheus alert rules/Alertmanager (Phase 5.2.4) are configured as documented.
 - Request correlation IDs and existing JSON request logs remain unchanged.
-- The Prometheus UI is localhost-bound and Prometheus runs only on `backend-net`.
+- Prometheus/Grafana/Alertmanager UIs are localhost-bound; services run on private `backend-net`.
