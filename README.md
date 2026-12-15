@@ -59,12 +59,12 @@ The app enforces its own 10-minute challenge expiry and 60-second resend throttl
 
 ## Run with Docker (Compose)
 
-This runs the full local stack as containers (no app redesign): `frontend` (Next.js custom 5-port server), `api` (Express), `internal` (FastAPI), `worker` (Python worker, same image as `internal`), `mongo` (single-node replica set), `prometheus` (metrics scraper, localhost UI only), and `grafana` (provisioned dashboards, localhost UI only).
+This runs the full local stack as containers (no app redesign): `frontend` (Next.js custom 5-port server), `api` (Express), `internal` (FastAPI), `worker` (Python worker, same image as `internal`), `mongo` (single-node replica set), `prometheus` (metrics scraper, localhost UI only), `grafana` (provisioned dashboards, localhost UI only), and `alertmanager` (Prometheus alert routing/notifications, localhost UI only).
 
 ### Prerequisites
 - Docker Desktop / Docker Engine with Docker Compose v2 (`docker compose`)
 - A local `.env.docker` file (do not commit secrets)
-- Local secret files under `secrets/` (do not commit secrets): Prometheus scrape key and Grafana admin password
+- Local secret files under `secrets/` (do not commit secrets): Prometheus scrape key, Grafana admin password, and Alertmanager SMTP password placeholder/file
 
 ### Environment setup
 Create your local Docker env file from the example:
@@ -94,7 +94,15 @@ Set-Content -Path secrets/grafana_admin_password `
   -Encoding ascii -NoNewline
 ```
 
-`secrets/` is gitignored. Docker Compose/Prometheus/Grafana will fail if required secret files are missing.
+Create the local Alertmanager SMTP password secret (placeholder until real SMTP is configured; do not commit real credentials):
+
+```powershell
+Set-Content -Path secrets/alertmanager_smtp_password `
+  -Value 'replace-with-smtp-password' `
+  -Encoding ascii -NoNewline
+```
+
+`secrets/` is gitignored. Docker Compose/Prometheus/Grafana/Alertmanager will fail if required secret files are missing.
 
 Note: Grafana reads the admin password secret when initializing its database. If Grafana already has a persistent `grafana_data` volume/database, changing `secrets/grafana_admin_password` alone will not reset the existing admin password. See [`docs/metrics.md`](docs/metrics.md) for the safe password-reset procedure (does not delete MongoDB/upload/Prometheus data).
 
@@ -134,6 +142,8 @@ The frontend BFF reaches Express via `CPMIS_API_URL=http://api:4000` on the Dock
 
 Prometheus UI (localhost only): http://localhost:9090 (targets: http://localhost:9090/targets). Prometheus runs on the private `backend-net` and scrapes API/internal/worker metrics; it is not exposed publicly.
 
+Alertmanager UI (localhost only): http://localhost:9093. Alertmanager receives Prometheus alerts on `backend-net` and uses `docker/alertmanager/alertmanager.yml` (SMTP placeholder until configured; password from `secrets/alertmanager_smtp_password`).
+
 Grafana UI (localhost only): http://localhost:3005 (admin login required; password from `secrets/grafana_admin_password`). Dashboards are provisioned automatically from `docker/grafana/`.
 
 ### Persistent volumes
@@ -141,6 +151,7 @@ Grafana UI (localhost only): http://localhost:3005 (admin login required; passwo
 - `uploads_data`: local document uploads mounted at `/app/data/uploads` (persists across API/frontend container recreation).
 - `prometheus_data`: Prometheus TSDB data (persists across Prometheus container restarts/recreates).
 - `grafana_data`: Grafana state (persists across Grafana container restarts/recreates; dashboards are also provisioned from repo files).
+- `alertmanager_data`: Alertmanager state (silences/notification state; persists across container restarts/recreates).
 
 ### Reset local MongoDB data (destructive)
 This deletes local Docker MongoDB data (all portal DBs and internal DB state) and uploaded-file volume data if you remove volumes.

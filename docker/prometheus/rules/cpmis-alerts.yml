@@ -1,0 +1,143 @@
+﻿groups:
+  - name: cpmis.service-availability
+    rules:
+      - alert: CpmisApiTargetDown
+        expr: up{job="cpmis-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: cpmis-api
+        annotations:
+          summary: "CPMIS API metrics target is unavailable"
+          description: "Prometheus cannot scrape the cpmis-api target (job=cpmis-api) for more than 1 minute. This indicates the metrics endpoint/scrape target is unavailable (service down, network/auth issue, or target not responding). Check api container health/logs and Prometheus target status."
+
+      - alert: CpmisInternalTargetDown
+        expr: up{job="cpmis-internal"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: cpmis-internal
+        annotations:
+          summary: "CPMIS internal service metrics target is unavailable"
+          description: "Prometheus cannot scrape the cpmis-internal target (job=cpmis-internal) for more than 1 minute. This indicates the internal metrics endpoint/scrape target is unavailable. Check internal container health/logs and Prometheus target status."
+
+      - alert: CpmisWorkerMetricsTargetDown
+        expr: up{job="cpmis-worker"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: cpmis-worker
+        annotations:
+          summary: "CPMIS worker metrics target is unavailable"
+          description: "Prometheus cannot scrape the cpmis-worker target (job=cpmis-worker) for more than 2 minutes. This means worker metrics visibility is lost (scrape/endpoint/network issue). It does NOT by itself prove the worker process has stopped processing jobs; check worker container health/logs and Prometheus target status."
+
+  - name: cpmis.api
+    rules:
+      - alert: CpmisApiHigh5xxErrorRateWarning
+        expr: |
+          (
+            sum(rate(cpmis_api_http_requests_total{status_class="5xx"}[5m]))
+            /
+            clamp_min(sum(rate(cpmis_api_http_requests_total[5m])), 0.001)
+          ) > 0.05
+          and
+          sum(rate(cpmis_api_http_requests_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          service: cpmis-api
+          category: api-5xx
+        annotations:
+          summary: "CPMIS API 5xx error ratio is elevated"
+          description: "API 5xx responses exceed 5% of total requests for 5 minutes (with minimum traffic guard > 0.1 req/s). Investigate recent deployments, logs, and failing routes. Current ratio is {{ $value | humanizePercentage }}."
+
+      - alert: CpmisApiHigh5xxErrorRateCritical
+        expr: |
+          (
+            sum(rate(cpmis_api_http_requests_total{status_class="5xx"}[5m]))
+            /
+            clamp_min(sum(rate(cpmis_api_http_requests_total[5m])), 0.001)
+          ) > 0.15
+          and
+          sum(rate(cpmis_api_http_requests_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: critical
+          service: cpmis-api
+          category: api-5xx
+        annotations:
+          summary: "CPMIS API 5xx error ratio is critically high"
+          description: "API 5xx responses exceed 15% of total requests for 5 minutes (with minimum traffic guard > 0.1 req/s). User-facing failures are likely. Investigate API errors/logs immediately. Current ratio is {{ $value | humanizePercentage }}."
+
+      - alert: CpmisApiHighP95LatencyWarning
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(cpmis_api_http_request_duration_seconds_bucket[5m]))
+          ) > 2
+          and
+          sum(rate(cpmis_api_http_requests_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          service: cpmis-api
+        annotations:
+          summary: "CPMIS API P95 latency is high"
+          description: "API P95 request latency is above 2 seconds for 5 minutes (with minimum traffic guard > 0.1 req/s). Check slow routes, DB load, and downstream/internal service latency. Current P95 is {{ $value }}s."
+
+  - name: cpmis.internal
+    rules:
+      - alert: CpmisInternalHigh5xxErrorRateWarning
+        expr: |
+          (
+            sum(rate(cpmis_internal_http_requests_total{status_class="5xx"}[5m]))
+            /
+            clamp_min(sum(rate(cpmis_internal_http_requests_total[5m])), 0.001)
+          ) > 0.05
+          and
+          sum(rate(cpmis_internal_http_requests_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          service: cpmis-internal
+        annotations:
+          summary: "CPMIS internal service 5xx error ratio is elevated"
+          description: "Internal FastAPI 5xx responses exceed 5% of total requests for 5 minutes (with minimum traffic guard > 0.05 req/s). Investigate internal service logs and failing endpoints. Current ratio is {{ $value | humanizePercentage }}."
+
+      - alert: CpmisInternalHighP95LatencyWarning
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(cpmis_internal_http_request_duration_seconds_bucket[5m]))
+          ) > 2
+          and
+          sum(rate(cpmis_internal_http_requests_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          service: cpmis-internal
+        annotations:
+          summary: "CPMIS internal service P95 latency is high"
+          description: "Internal FastAPI P95 latency is above 2 seconds for 5 minutes (with minimum traffic guard > 0.05 req/s). Check internal service load, DB operations, and long-running handlers. Current P95 is {{ $value }}s."
+
+  - name: cpmis.worker
+    rules:
+      - alert: CpmisWorkerRepeatedJobFailuresWarning
+        expr: sum(increase(cpmis_worker_jobs_total{outcome="failed"}[15m])) >= 3
+        for: 5m
+        labels:
+          severity: warning
+          service: cpmis-worker
+        annotations:
+          summary: "CPMIS worker has repeated terminal job failures"
+          description: "The worker recorded 3 or more terminal job failures (outcome=failed) in a 15-minute window for 5 minutes. Retries scheduled are tracked separately as outcome=retried. Inspect worker logs/job records for failing job types and error codes. Failed jobs in window: {{ $value }}."
+
+      - alert: CpmisWorkerHeartbeatFailuresWarning
+        expr: sum(increase(cpmis_worker_heartbeats_total{result="failure"}[10m])) >= 2
+        for: 5m
+        labels:
+          severity: warning
+          service: cpmis-worker
+        annotations:
+          summary: "CPMIS worker coordinator heartbeats are failing"
+          description: "The worker recorded 2 or more coordinator heartbeat failures (result=failure) in a 10-minute window for 5 minutes. This can indicate coordinator/DB connectivity or worker coordination issues. Check worker and internal service logs. Failures in window: {{ $value }}."
