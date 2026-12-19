@@ -97,7 +97,7 @@ Known registered job types (code): `internal.echo`, `boq.parse`, `analytics.proj
 
 ### W1. BOQ processing
 - **Execute:** enqueue `boq.parse` jobs with representative small/medium/large valid CSV/XLSX payloads (within supported limits). Capture job IDs.
-- **Measure:** worker CPU/mem/PIDs, job duration, queue depth (`pending/running` counts), success/failure/retry counts, tmp usage.
+- **Measure:** worker CPU/mem/PIDs, job duration, queue depth (`queued/running` counts), success/failure/retry counts, tmp usage.
 - **Record:** payload size/rows, duration, peak resources, outcome.
 
 ### W2. Analytics/recalculation jobs
@@ -111,22 +111,45 @@ Known registered job types (code): `internal.echo`, `boq.parse`, `analytics.proj
 - **Record:** report type, input size, duration, peak resources, outcome.
 
 ### Queue depth / duration measurement (Mongo)
-Run during/after worker scenarios (read-only queries):
+Run during/after worker scenarios (read-only queries).
+
+The internal service and worker use database **`vertexa_internal`** via
+`INTERNAL_SERVICE_MONGODB_DB` in Compose. The job collection is **`internal_jobs`**,
+not `background_jobs` (`backend/internal_service/jobs.py` and `db.py`).
+
+First verify the collection exists before relying on the query:
 
 ```javascript
 // docker exec -i cpmis-mongo mongosh --quiet --eval '<script>'
-db = db.getSiblingDB(process.env.MONGODB_DB || 'cpmis');
-db.background_jobs.aggregate([
+db = db.getSiblingDB('vertexa_internal');
+printjson({
+  db: db.getName(),
+  collections: db.getCollectionNames(),
+  jobCount: db.internal_jobs.countDocuments({})
+});
+```
+
+If `internal_jobs` is absent or empty despite worker activity, stop and verify the
+worker/internal service configuration before interpreting counts. Do not substitute
+another database or collection.
+
+Then read status counts and representative jobs:
+
+```javascript
+db = db.getSiblingDB('vertexa_internal');
+db.internal_jobs.aggregate([
   { $group: { _id: "$status", count: { $sum: 1 } } },
   { $sort: { _id: 1 } }
 ]);
-db.background_jobs.find(
-  { status: { $in: ["pending","running","retryable","failed"] } },
-  { _id:0, jobId:1, type:1, status:1, attempts:1, maxAttempts:1, createdAt:1, startedAt:1, finishedAt:1, updatedAt:1 }
+db.internal_jobs.find(
+  { status: { $in: ["queued","running","succeeded","failed","dead_letter","cancelled"] } },
+  { _id:0, jobId:1, type:1, status:1, attemptsMade:1, maxAttempts:1, createdAt:1, startedAt:1, completedAt:1, updatedAt:1 }
 ).sort({ updatedAt: -1 }).limit(20);
 ```
 
-Also compute job duration from `startedAt`/`finishedAt` for completed jobs.
+Also compute job duration from `startedAt`/`completedAt` for completed jobs.
+Valid job statuses are `queued`, `running`, `succeeded`, `failed`, `dead_letter`,
+and `cancelled`; the attempt counter field is `attemptsMade`.
 
 ## 5. MongoDB scenarios
 
