@@ -103,4 +103,22 @@ describe("resource management audit doc (Phase 5.3.2)", () => {
     expect(runbook).not.toMatch(/status: \{ \$in: \["pending"/);
     expect(runbook).not.toContain("finishedAt:1");
   });
+
+  it("explicitly targets the internal database in Mongo measurement commands", () => {
+    const runbook = read("docs/resource-baseline-runbook.md");
+
+    expect(runbook).toContain(
+      "db = db.getSiblingDB('vertexa_internal'); JSON.stringify(db.stats())"
+    );
+    expect(runbook).not.toContain(
+      'mongosh --quiet --eval "JSON.stringify(db.stats())"'
+    );
+  });
+
+  it("uses runnable PowerShell syntax-check commands in the runbook", () => {
+    const runbook = read("docs/resource-baseline-runbook.md");
+
+    expect(runbook).not.toMatch(/exit 1\}; "SYNTAX_OK"/);
+    expect(runbook).toContain('Write-Output "SYNTAX_OK"');
+  });
 });
