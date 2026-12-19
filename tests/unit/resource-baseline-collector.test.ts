@@ -58,6 +58,13 @@ describe("resource baseline collector script (Phase 5.3.2)", () => {
     expect(script).not.toMatch(/INTERNAL_SERVICE_KEY|MONGODB_URI|SUPABASE|GRAFANA_ADMIN_PASSWORD/);
   });
 
+  it("does not write machine-identifying fields into metadata", () => {
+    expect(script).not.toContain("hostname");
+    expect(script).not.toContain("COMPUTERNAME");
+    expect(script).toContain("GetFileName($OutputPath)");
+    expect(script).toContain("GetFileName($dfOutputPath)");
+  });
+
   it("ships a local execution harness for the reported issue areas", () => {
     const validator = fs.readFileSync(path.join(root, "scripts/validate-docker-baseline-runtime.ps1"), "utf8");
     for (const token of [

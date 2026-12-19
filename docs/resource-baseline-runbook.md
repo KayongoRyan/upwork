@@ -77,7 +77,7 @@ A new Actions run is required after those fixes are pushed. Until a passing run 
 
 ### Evidence collected so far (2026-12-19)
 
-- **Completed:** 15-minute idle baseline at a 15-second interval — `artifacts/resource-baseline/20261219T151046Z-*` (36 samples). This records idle/system behavior only.
+- **Completed:** 15-minute idle baseline at a 15-second interval (36 samples). Local raw artifacts were generated under `artifacts/resource-baseline/` (gitignored; machine-specific). Sanitized CPMIS-only summary: `docs/resource-baseline-idle-summary-2026-12-19.md`. This records idle/system behavior only.
 - **Not executed:** representative BOQ processing, report generation, concurrent frontend/API requests, exports, and Mongo query/index/WiredTiger workload scenarios.
 - **Conclusion:** there is no workload-behavior or load-test evidence yet. Do not use the idle baseline to infer behavior under the scenarios in sections 3–6.
 

@@ -130,4 +130,21 @@ describe("resource management audit doc (Phase 5.3.2)", () => {
     expect(runbook).toMatch(/Not executed:\*\* representative BOQ processing/i);
     expect(runbook).toContain("no workload-behavior or load-test evidence yet");
   });
+
+  it("keeps raw baseline artifacts out of git and points to a sanitized summary", () => {
+    const runbook = read("docs/resource-baseline-runbook.md");
+    const summary = read("docs/resource-baseline-idle-summary-2026-12-19.md");
+    const gitignore = read(".gitignore");
+
+    expect(gitignore).toContain("artifacts/resource-baseline/");
+    expect(doc).toContain("docs/resource-baseline-idle-summary-2026-12-19.md");
+    expect(runbook).toContain("docs/resource-baseline-idle-summary-2026-12-19.md");
+    expect(runbook).toMatch(/gitignored/i);
+    expect(summary).toMatch(/sanitized/i);
+    expect(summary).toMatch(/idle baseline only/i);
+    expect(summary).not.toContain("PLUTO");
+    expect(summary).not.toContain("C:\\\\dev\\\\upwork");
+    expect(summary).not.toContain("cloudlane");
+    expect(summary).not.toContain("norf");
+  });
 });

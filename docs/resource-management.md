@@ -7,10 +7,11 @@
 This document is based on inspected repo configuration/code, effective Docker Compose config, and a point-in-time runtime snapshot collected from the running local stack. It does **not** claim production load measurements. A 15-minute idle baseline has been collected; representative BOQ/report/concurrency/database workload scenarios have **not** been executed, so no workload-behavior conclusions are drawn.
 
 **Step 1 artifacts (baseline collection, no limits applied):**
-- `scripts/collect-docker-baseline.ps1` — Windows/PowerShell read-only Docker baseline collector (CPU/mem/PIDs/IO/state/OOM/restart + `docker system df`).
+- `scripts/collect-docker-baseline.ps1` — Windows/PowerShell read-only Docker baseline collector (CPU/mem/PIDs/IO/state/OOM/restart + `docker system df`). Raw captures are local and gitignored.
 - `scripts/validate-docker-baseline-runtime.ps1` — read-only local/CI-runnable execution harness (inspect/stats parsing, filtering, multi-sample CSV, `system df` fallback, metadata, graceful interruption, secret scan).
 - `.github/workflows/resource-baseline-validation.yml` — CI workflow for syntax/tests and collector execution against real Docker CLI output; initial pushed runs failed and were corrected locally, so a new passing run is still required before CI evidence can be claimed.
 - `docs/resource-baseline-runbook.md` — representative workload scenarios and measurement commands (frontend/API/internal/worker/MongoDB).
+- `docs/resource-baseline-idle-summary-2026-12-19.md` — sanitized CPMIS-only idle baseline summary (no machine-specific raw artifacts).
 - `docs/cadvisor-compatibility.md` — cAdvisor Docker Desktop/Windows compatibility and security assessment (no privileged deployment).
 
 ## 1. Existing resource-management configuration
