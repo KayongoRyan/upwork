@@ -21,7 +21,7 @@ jobs:
           node-version: 22
           cache: npm
 
-      - run: npm ci
+      - run: npm ci --legacy-peer-deps --ignore-scripts
 
       - name: Parse PowerShell scripts
         shell: pwsh

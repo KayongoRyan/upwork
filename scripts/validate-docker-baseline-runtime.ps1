@@ -293,7 +293,7 @@ if [ "`$1" = "system" ] && [ "`$2" = "df" ] && [ "`$3" = "--format" ]; then
   echo "simulated failure: docker system df --format json is unsupported" >&2
   exit 1
 fi
-exec "$REAL_DOCKER" "`$@"
+exec "`$REAL_DOCKER" "`$@"
 "@
   }
   Set-Content -LiteralPath $shimPath -Value $shimContent -Encoding ASCII

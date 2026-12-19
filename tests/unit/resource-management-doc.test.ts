@@ -80,7 +80,7 @@ describe("resource management audit doc (Phase 5.3.2)", () => {
     expect(runbook).toContain("scripts/validate-docker-baseline-runtime.ps1");
     expect(runbook).toContain("-StopFile");
     expect(runbook).toMatch(/Local execution record/i);
-    expect(runbook).toMatch(/No GitHub Actions run is claimed here/i);
+    expect(runbook).toMatch(/A new Actions run is required/i);
     expect(workflow).toContain("collector-execution");
   });
 

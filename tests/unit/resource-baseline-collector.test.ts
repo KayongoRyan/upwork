@@ -68,6 +68,7 @@ describe("resource baseline collector script (Phase 5.3.2)", () => {
       "metadata JSON was written after interruption",
       "EXECUTION_HARNESS_PASS",
       "-StopFile",
+      'exec "`$REAL_DOCKER" "`$@"',
     ]) {
       expect(validator).toContain(token);
     }
@@ -79,6 +80,7 @@ describe("resource baseline collector script (Phase 5.3.2)", () => {
       path.join(root, ".github/workflows/resource-baseline-validation.yml"),
       "utf8"
     );
+    expect(workflow).toContain("npm ci --legacy-peer-deps --ignore-scripts");
     expect(workflow).toContain("runs-on: windows-latest");
     expect(workflow).toContain("runs-on: ubuntu-latest");
     expect(workflow).toContain("docker info");
