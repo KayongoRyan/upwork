@@ -27,8 +27,12 @@ The script is read-only (no `docker prune`, no `compose down`, no volume deletio
 ### Commands
 
 ```powershell
-# Syntax check (parse only)
+# Syntax checks (parse only)
 powershell -NoProfile -Command '$e=$null; [void][System.Management.Automation.PSParser]::Tokenize((Get-Content -Raw "scripts/collect-docker-baseline.ps1"),[ref]$e); if($e.Count -gt 0){$e|ForEach-Object{$_.Message}; exit 1}; "SYNTAX_OK"'
+powershell -NoProfile -Command '$e=$null; [void][System.Management.Automation.PSParser]::Tokenize((Get-Content -Raw "scripts/validate-docker-baseline-runtime.ps1"),[ref]$e); if($e.Count -gt 0){$e|ForEach-Object{$_.Message}; exit 1}; "SYNTAX_OK"'
+
+# Runtime validation on the current Windows/Docker Desktop engine
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate-docker-baseline-runtime.ps1
 
 # 60-minute baseline, 15s interval (default)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/collect-docker-baseline.ps1 -IntervalSeconds 15 -DurationMinutes 60
@@ -38,9 +42,27 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/collect-docker-basel
 
 # Focus on core workload services
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/collect-docker-baseline.ps1 -IntervalSeconds 10 -DurationMinutes 30 -Services cpmis-frontend,cpmis-api,cpmis-internal,cpmis-worker,cpmis-mongo
+
+# Graceful early stop: create the stop file to finish after the current sample
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/collect-docker-baseline.ps1 -IntervalSeconds 5 -DurationMinutes 30 -StopFile .\artifacts\resource-baseline\stop.collector
 ```
 
+`-Services` accepts either separate values in an interactive PowerShell session or a comma-separated string when using `powershell -File`. The configured interval is the delay **after** each sample; the effective cadence includes the collection time (`docker inspect`, `docker stats`, and optionally `docker system df`).
+
 Outputs (default `artifacts/resource-baseline/`): `*-docker-baseline.csv`, `*.system-df.csv`, `*.meta.json`.
+
+### Runtime validation evidence (executed 2026-12-19)
+
+`scripts/validate-docker-baseline-runtime.ps1` was executed against Docker Server `29.10.1`. It selected `cpmis-frontend` (running) and `cpmis-mongo-init` (exited) and passed all checks for:
+
+- `docker inspect` state/running/restart count/OOMKilled parsing for running and stopped containers.
+- `docker stats` parsing and `-Services` filtering (running stats present, stopped stats blank).
+- Three consecutive CSV samples with distinct UTC timestamps, repeated rows, and one `docker system df` snapshot per sample.
+- Forced `docker system df --format json` failure via a temporary PATH shim; `text_snapshot` fallback row retained the plain-text table.
+- Metadata JSON after graceful interruption (`stop_requested=true`, `samples_collected=3`, Docker server version populated).
+- No credential assignments/URIs in generated CSV/JSON/log artifacts.
+
+Validation artifacts were written under `%TEMP%\opencode\cpmis-baseline-runtime-*`.
 
 ## Measurement rules
 
