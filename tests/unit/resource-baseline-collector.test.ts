@@ -58,7 +58,7 @@ describe("resource baseline collector script (Phase 5.3.2)", () => {
     expect(script).not.toMatch(/INTERNAL_SERVICE_KEY|MONGODB_URI|SUPABASE|GRAFANA_ADMIN_PASSWORD/);
   });
 
-  it("ships a runtime validation harness for the reported issue areas", () => {
+  it("ships a local execution harness for the reported issue areas", () => {
     const validator = fs.readFileSync(path.join(root, "scripts/validate-docker-baseline-runtime.ps1"), "utf8");
     for (const token of [
       "docker inspect",
@@ -66,11 +66,24 @@ describe("resource baseline collector script (Phase 5.3.2)", () => {
       "multiple samples",
       "docker system df --format json fallback",
       "metadata JSON was written after interruption",
-      "RUNTIME_VALIDATION_PASS",
+      "EXECUTION_HARNESS_PASS",
       "-StopFile",
     ]) {
       expect(validator).toContain(token);
     }
     expect(validator).not.toMatch(/\bdocker\s+(compose\s+down|system\s+prune|volume\s+rm|rm\b|rmi\b)\b/i);
+  });
+
+  it("defines CI that executes PowerShell and real Docker output", () => {
+    const workflow = fs.readFileSync(
+      path.join(root, ".github/workflows/resource-baseline-validation.yml"),
+      "utf8"
+    );
+    expect(workflow).toContain("runs-on: windows-latest");
+    expect(workflow).toContain("runs-on: ubuntu-latest");
+    expect(workflow).toContain("docker info");
+    expect(workflow).toContain("docker run -d --name cpmis-ci-running");
+    expect(workflow).toContain("docker run --name cpmis-ci-stopped");
+    expect(workflow).toContain("./scripts/validate-docker-baseline-runtime.ps1");
   });
 });

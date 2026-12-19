@@ -72,12 +72,16 @@ describe("resource management audit doc (Phase 5.3.2)", () => {
     expect(doc).toMatch(/WSL2|VHDX/i);
   });
 
-  it("links the runtime validation harness and graceful-stop option", () => {
+  it("separates local execution evidence from CI evidence", () => {
     const runbook = read("docs/resource-baseline-runbook.md");
+    const workflow = read(".github/workflows/resource-baseline-validation.yml");
     expect(doc).toContain("scripts/validate-docker-baseline-runtime.ps1");
+    expect(doc).toContain(".github/workflows/resource-baseline-validation.yml");
     expect(runbook).toContain("scripts/validate-docker-baseline-runtime.ps1");
     expect(runbook).toContain("-StopFile");
-    expect(runbook).toMatch(/Runtime validation evidence/i);
+    expect(runbook).toMatch(/Local execution record/i);
+    expect(runbook).toMatch(/No GitHub Actions run is claimed here/i);
+    expect(workflow).toContain("collector-execution");
   });
 
   it("documents the actual worker job database and collection", () => {
