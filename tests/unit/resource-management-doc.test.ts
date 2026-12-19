@@ -1,0 +1,74 @@
+import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+
+const root = process.cwd();
+
+function read(rel: string) {
+  return fs.readFileSync(path.join(root, rel), "utf8");
+}
+
+describe("resource management audit doc (Phase 5.3.2)", () => {
+  const doc = read("docs/resource-management.md");
+  const compose = read("docker-compose.yml");
+
+  it("covers all compose services and key mounts/volumes", () => {
+    const services = [
+      "frontend",
+      "api",
+      "internal",
+      "worker",
+      "mongo",
+      "prometheus",
+      "grafana",
+      "alertmanager",
+      "mongo-init",
+    ];
+    for (const svc of services) {
+      expect(compose).toMatch(new RegExp(`^\\s{2}${svc}:`, "m"));
+      expect(doc).toContain(`\`${svc}\``);
+    }
+
+    const volumes = [
+      "mongo_data",
+      "mongo_config",
+      "prometheus_data",
+      "grafana_data",
+      "alertmanager_data",
+      "uploads_data",
+    ];
+    for (const v of volumes) {
+      expect(compose).toContain(`${v}:`);
+      expect(doc).toContain(`\`${v}\``);
+    }
+
+    // Key mounts/tmpfs present in compose must be documented
+    expect(compose).toContain("/app/.next/cache:size=64m");
+    expect(doc).toContain("/app/.next/cache");
+    expect(doc).toContain("/tmp:size=64m");
+  });
+
+  it("documents docker local logging defaults accurately and does not claim unbounded default rotation", () => {
+    expect(doc).toContain("max-size=20m");
+    expect(doc).toContain("max-file=5");
+    expect(doc).toContain("100MiB");
+    expect(doc).toMatch(/automatic rotation/i);
+    expect(doc).not.toMatch(/no Docker log rotation/i);
+    expect(doc).not.toMatch(/can grow unbounded and are not capped by compose/i);
+    expect(doc).toMatch(/not unbounded by default/i);
+  });
+
+  it("keeps resource proposals provisional and separates observed vs estimate", () => {
+    expect(doc).toMatch(/provisional/i);
+    expect(doc).toMatch(/observed/i);
+    expect(doc).toMatch(/estimate/i);
+    expect(doc).toMatch(/No production load testing has been performed/i);
+    expect(doc).toMatch(/WiredTiger cache/i);
+  });
+
+  it("does not claim cAdvisor alone provides complete host volume monitoring", () => {
+    expect(doc).toMatch(/Not complete host volume monitoring/i);
+    expect(doc).toMatch(/docker system df/i);
+    expect(doc).toMatch(/WSL2|VHDX/i);
+  });
+});
