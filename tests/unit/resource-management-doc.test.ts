@@ -71,4 +71,24 @@ describe("resource management audit doc (Phase 5.3.2)", () => {
     expect(doc).toMatch(/docker system df/i);
     expect(doc).toMatch(/WSL2|VHDX/i);
   });
+
+  it("documents the actual worker job database and collection", () => {
+    const runbook = read("docs/resource-baseline-runbook.md");
+    const jobsSource = read("backend/internal_service/jobs.py");
+
+    expect(compose).toContain("INTERNAL_SERVICE_MONGODB_DB: vertexa_internal");
+    expect(jobsSource).toContain('self._jobs = db["internal_jobs"]');
+
+    expect(runbook).toMatch(/getSiblingDB\(['"]vertexa_internal['"]\)/);
+    expect(runbook).toContain("db.internal_jobs.aggregate");
+    expect(runbook).toContain("db.internal_jobs.find");
+    expect(runbook).toContain("getCollectionNames");
+    expect(runbook).toContain("attemptsMade");
+    expect(runbook).toContain("completedAt");
+
+    expect(runbook).not.toContain("process.env.MONGODB_DB || 'cpmis'");
+    expect(runbook).not.toContain("db.background_jobs");
+    expect(runbook).not.toMatch(/status: \{ \$in: \["pending"/);
+    expect(runbook).not.toContain("finishedAt:1");
+  });
 });
