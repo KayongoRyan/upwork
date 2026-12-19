@@ -345,14 +345,13 @@ $meta = [ordered]@{
   once               = [bool]$Once
   services_filter    = @($Services)
   skip_docker_system_df = [bool]$SkipDockerSystemDf
-  stop_file          = $StopFile
+  stop_file          = if ($StopFile) { [System.IO.Path]::GetFileName($StopFile) } else { "" }
   stop_requested     = [bool]$stopRequested
   samples_collected  = $sampleIndex
-  output_csv         = $OutputPath
-  system_df_csv      = if ($SkipDockerSystemDf) { "" } else { $dfOutputPath }
-  hostname           = $env:COMPUTERNAME
+  output_csv         = [System.IO.Path]::GetFileName($OutputPath)
+  system_df_csv      = if ($SkipDockerSystemDf) { "" } else { [System.IO.Path]::GetFileName($dfOutputPath) }
   docker_server      = $dockerServer
-  notes              = "Read-only baseline collection. No secrets exported. No destructive Docker commands."
+  notes              = "Read-only baseline collection. No secrets exported. No destructive Docker commands. Machine-specific raw artifacts are local; commit only sanitized CPMIS summaries."
 }
 $meta | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $metaOutputPath -Encoding UTF8
 

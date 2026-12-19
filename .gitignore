@@ -30,6 +30,9 @@ data/uploads/
 # backup artifacts (may contain sensitive data dumps)
 backups/
 
+# local resource-baseline raw captures (machine-specific; keep sanitized summaries in docs/)
+artifacts/resource-baseline/
+
 # misc
 .DS_Store
 *.pem
