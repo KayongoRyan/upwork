@@ -218,6 +218,7 @@ Prometheus-format application metrics are implemented (bounded labels only; no u
 - **Prometheus (Docker Compose)**: scrapes `api:4000/metrics`, `internal:4010/metrics`, `worker:4020/metrics` every 15s (`docker/prometheus/prometheus.yml`). UI is localhost-only (`127.0.0.1:9090`).
 
 See [`docs/metrics.md`](docs/metrics.md) for the metric catalog, auth/secret setup, PromQL examples, and troubleshooting.
+See [`docs/container-security.md`](docs/container-security.md) for Docker container hardening (non-root users, read-only roots, caps, writable mounts, and verification).
 
 ## Run (local Node.js dev)
 

@@ -21,6 +21,8 @@ services:
       retries: 20
       start_period: 20s
     restart: unless-stopped
+    # Security exception (documented): official mongo:8.0 entrypoint performs chown/init then drops to the mongodb user.
+    # Arbitrary user/cap_drop/read_only/no-new-privileges can break that startup path; keep image defaults and validate separately.
     networks:
       - backend-net
 
@@ -42,6 +44,13 @@ services:
         "until mongosh --host mongo:27017 --quiet --eval 'db.adminCommand({ping:1}).ok' >/dev/null 2>&1; do sleep 2; done; mongosh --host mongo:27017 --file /docker/mongo/init-replica.mjs"
       ]
     restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     networks:
       - backend-net
 
@@ -76,6 +85,13 @@ services:
       - "127.0.0.1:4000:4000"
     volumes:
       - uploads_data:/app/data/uploads
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     healthcheck:
       test:
         [
@@ -119,6 +135,13 @@ services:
       - "3030:3030"
     volumes:
       - uploads_data:/app/data/uploads
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     healthcheck:
       test:
         [
@@ -158,6 +181,13 @@ services:
       INTERNAL_SERVICE_HEALTHCHECK_MODE: fastapi
     expose:
       - "4010"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     healthcheck:
       test:
         [
@@ -201,6 +231,13 @@ services:
     command: ["python", "-m", "internal_service.worker"]
     expose:
       - "4020"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     healthcheck:
       test:
         [
@@ -238,6 +275,13 @@ services:
       - internal_service_key
     ports:
       - "127.0.0.1:9090:9090"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     healthcheck:
       test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:9090/-/healthy || exit 1"]
       interval: 15s
@@ -262,6 +306,13 @@ services:
       - alertmanager_smtp_password
     ports:
       - "127.0.0.1:9093:9093"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     healthcheck:
       test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:9093/-/healthy || exit 1"]
       interval: 15s
@@ -297,6 +348,13 @@ services:
       - grafana_admin_password
     ports:
       - "127.0.0.1:3005:3000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     healthcheck:
       test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:3000/api/health || exit 1"]
       interval: 15s
