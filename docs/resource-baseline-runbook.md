@@ -66,7 +66,14 @@ Artifacts were written under `%TEMP%\opencode\cpmis-baseline-execution-*`. This 
 
 ### CI status
 
-A workflow is defined at `.github/workflows/resource-baseline-validation.yml`. It runs PowerShell syntax checks/Vitest on `windows-latest` and executes the collector harness against real Docker CLI output on `ubuntu-latest`. **No GitHub Actions run is claimed here.** Until a workflow run is visible for the PR commit, treat the collector as locally executed but not CI-verified.
+The workflow is defined at `.github/workflows/resource-baseline-validation.yml`. It runs PowerShell syntax checks/Vitest on `windows-latest` and executes the collector harness against real Docker CLI output on `ubuntu-latest`.
+
+The first pushed runs for commit `9a10e59` failed:
+
+- `windows-latest`: `npm ci` hit a `vitest`/`@types/node` peer-dependency conflict. The workflow now uses `npm ci --legacy-peer-deps --ignore-scripts`, matching `.github/workflows/container-security-validation.yml`.
+- `ubuntu-latest`: the fallback-shim test failed with `The variable '$REAL_DOCKER' cannot be retrieved because it has not been set.` The shell script now escapes `$REAL_DOCKER` so PowerShell does not interpolate it.
+
+A new Actions run is required after those fixes are pushed. Until a passing run is visible, treat the collector as locally executed but not CI-verified. Failed run: <https://github.com/KayongoRyan/upwork/actions/runs/50501229161>.
 
 ## Measurement rules
 
