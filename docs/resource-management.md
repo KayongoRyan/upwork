@@ -4,7 +4,7 @@
 **Date:** 2026-12-19 (corrected 2026-12-19)  
 **Scope:** Docker Compose services `frontend`, `api`, `internal`, `worker`, `mongo`, `prometheus`, `grafana`, `alertmanager`, `mongo-init` (current CPMIS local/single-host Compose architecture).
 
-This document is based on inspected repo configuration/code, effective Docker Compose config, and a point-in-time runtime snapshot collected from the running local stack. It does **not** claim production load measurements.
+This document is based on inspected repo configuration/code, effective Docker Compose config, and a point-in-time runtime snapshot collected from the running local stack. It does **not** claim production load measurements. A 15-minute idle baseline has been collected; representative BOQ/report/concurrency/database workload scenarios have **not** been executed, so no workload-behavior conclusions are drawn.
 
 **Step 1 artifacts (baseline collection, no limits applied):**
 - `scripts/collect-docker-baseline.ps1` — Windows/PowerShell read-only Docker baseline collector (CPU/mem/PIDs/IO/state/OOM/restart + `docker system df`).
