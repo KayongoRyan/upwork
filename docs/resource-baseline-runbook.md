@@ -1,7 +1,7 @@
 # Resource Baseline Runbook (Phase 5.3.2 Step 1)
 
 **Status:** Measurement procedure only — no resource limits applied.  
-**No load-test results are claimed in this document.** Run the scenarios below and record actual outputs before making sizing decisions.
+**No load-test results are claimed in this document.** The completed 15-minute capture is an idle baseline only; representative workload scenarios have not been executed. Run the scenarios below and record actual outputs before making sizing decisions.
 
 ## Purpose
 
@@ -74,6 +74,12 @@ The first pushed runs for commit `9a10e59` failed:
 - `ubuntu-latest`: the fallback-shim test failed with `The variable '$REAL_DOCKER' cannot be retrieved because it has not been set.` The shell script now escapes `$REAL_DOCKER` so PowerShell does not interpolate it.
 
 A new Actions run is required after those fixes are pushed. Until a passing run is visible, treat the collector as locally executed but not CI-verified. Failed run: <https://github.com/KayongoRyan/upwork/actions/runs/50501229161>.
+
+### Evidence collected so far (2026-12-19)
+
+- **Completed:** 15-minute idle baseline at a 15-second interval — `artifacts/resource-baseline/20261219T151046Z-*` (36 samples). This records idle/system behavior only.
+- **Not executed:** representative BOQ processing, report generation, concurrent frontend/API requests, exports, and Mongo query/index/WiredTiger workload scenarios.
+- **Conclusion:** there is no workload-behavior or load-test evidence yet. Do not use the idle baseline to infer behavior under the scenarios in sections 3–6.
 
 ## Measurement rules
 
@@ -228,7 +234,7 @@ Record samples before/during/after workload; chart or compare deltas. Do not app
 
 ## 8. Exit criteria for Step 1
 
-- Collector script runs on Windows and produces valid CSV/metadata.
-- At least one idle baseline capture completed.
-- At least one representative scenario executed per in-scope component (or explicitly marked “not executed” with blocker).
-- Findings fed back into `docs/resource-management.md` before any limits are proposed for implementation.
+- Collector script runs on Windows and produces valid CSV/metadata. ✅ `20261219T151046Z-*`
+- At least one idle baseline capture completed. ✅ `20261219T151046Z-*`
+- At least one representative scenario executed per in-scope component (or explicitly marked “not executed” with blocker). ❌ Not executed.
+- Findings fed back into `docs/resource-management.md` before any limits are proposed for implementation. Pending workload evidence.

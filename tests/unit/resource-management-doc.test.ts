@@ -121,4 +121,13 @@ describe("resource management audit doc (Phase 5.3.2)", () => {
     expect(runbook).not.toMatch(/exit 1\}; "SYNTAX_OK"/);
     expect(runbook).toContain('Write-Output "SYNTAX_OK"');
   });
+
+  it("does not present the idle baseline as workload evidence", () => {
+    const runbook = read("docs/resource-baseline-runbook.md");
+
+    expect(doc).toMatch(/workload scenarios have \*\*not\*\* been executed/i);
+    expect(runbook).toMatch(/idle baseline only/i);
+    expect(runbook).toMatch(/Not executed:\*\* representative BOQ processing/i);
+    expect(runbook).toContain("no workload-behavior or load-test evidence yet");
+  });
 });
