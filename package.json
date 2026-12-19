@@ -22,7 +22,8 @@
         "validate:prometheus:rules": "node scripts/validate-prometheus.mjs rules",
         "validate:prometheus:tests": "node scripts/validate-prometheus.mjs test",
         "validate:alertmanager": "node scripts/validate-alertmanager.mjs",
-        "validate:monitoring": "node scripts/validate-prometheus.mjs && node scripts/validate-alertmanager.mjs"
+        "validate:monitoring": "node scripts/validate-prometheus.mjs && node scripts/validate-alertmanager.mjs",
+        "validate:docker-build-context": "node scripts/validate-docker-build-context.mjs"
     },
     "dependencies": {
         "@hookform/resolvers": "^7.0.3",

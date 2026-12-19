@@ -1,7 +1,8 @@
 ﻿import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 
 const root = process.cwd();
 
@@ -10,12 +11,41 @@ function read(p: string) {
 }
 
 function dockerComposeConfig(): any {
-  const out = execSync("docker compose --env-file .env.docker config --format json", {
-    cwd: root,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  return JSON.parse(out);
+  // Reproducible in clean checkout: do not require real .env.docker or real secrets.
+  // Create only missing temp placeholders and clean them up.
+  const tempEnvPath = path.join(os.tmpdir(), `cpmis-compose-env-${process.pid}-${Date.now()}.env`);
+  const envFileArg = fs.existsSync(path.join(root, ".env.docker"))
+    ? [".env.docker"]
+    : [tempEnvPath];
+  if (!fs.existsSync(path.join(root, ".env.docker"))) {
+    fs.writeFileSync(tempEnvPath, "NODE_ENV=development\nINTERNAL_SERVICE_KEY=ci-placeholder\n", "utf8");
+  }
+
+  const secretsDir = path.join(root, "secrets");
+  const createdSecrets: string[] = [];
+  const requiredSecrets = ["internal_service_key", "grafana_admin_password", "alertmanager_smtp_password"];
+  if (!fs.existsSync(secretsDir)) fs.mkdirSync(secretsDir, { recursive: true });
+  for (const name of requiredSecrets) {
+    const p = path.join(secretsDir, name);
+    if (!fs.existsSync(p)) {
+      fs.writeFileSync(p, "ci-placeholder-secret\n", "utf8");
+      createdSecrets.push(p);
+    }
+  }
+
+  try {
+    const out = execFileSync("docker", ["compose", "--env-file", envFileArg[0], "config", "--format", "json"], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return JSON.parse(out);
+  } finally {
+    for (const p of createdSecrets) {
+      try { fs.unlinkSync(p); } catch {}
+    }
+    try { if (fs.existsSync(tempEnvPath)) fs.unlinkSync(tempEnvPath); } catch {}
+  }
 }
 
 describe("container security hardening (Phase 5.3.1)", () => {
@@ -36,7 +66,6 @@ describe("container security hardening (Phase 5.3.1)", () => {
     for (const [file, re] of checks) {
       const content = read(file);
       expect(content).toMatch(re);
-      // USER must appear after copy/run setup and be the final runtime user (last USER wins).
       const userLines = content.split(/\r?\n/).filter((l) => l.trim().toUpperCase().startsWith("USER "));
       expect(userLines[userLines.length - 1]).toMatch(re);
     }
@@ -59,13 +88,17 @@ describe("container security hardening (Phase 5.3.1)", () => {
       expect(tmpfs.some((t: string) => t === "/tmp" || t.startsWith("/tmp:"))).toBe(true);
     }
 
-    // Mongo exception: official entrypoint needs to chown/drop privileges; do not force read_only/cap_drop.
+    // mongo-init overrides mongo image entrypoint (bypasses gosu drop) so it must run as explicit non-root user.
+    expect(String(services["mongo-init"].user || "")).toBe("mongodb");
+
+    // Mongo main service exception: official entrypoint needs to chown/drop privileges; do not force read_only/cap_drop/user.
     const mongo = services.mongo;
     expect(mongo).toBeTruthy();
     expect(mongo.privileged).not.toBe(true);
     expect(mongo.cap_add || []).toEqual([]);
     expect(mongo.read_only).not.toBe(true);
     expect(mongo.cap_drop || []).toEqual([]);
+    expect(mongo.user).toBeUndefined();
   });
 
   it("writable/runtime mounts are explicitly configured", () => {
@@ -77,6 +110,10 @@ describe("container security hardening (Phase 5.3.1)", () => {
     expect(apiMounts.some((v: any) => v.target === "/app/data/uploads" && v.type === "volume")).toBe(true);
     const frontendMounts = mount("frontend");
     expect(frontendMounts.some((v: any) => v.target === "/app/data/uploads" && v.type === "volume")).toBe(true);
+
+    // Next.js image optimizer cache (specific writable path; rootfs remains read-only)
+    const frontendTmpfs = (services.frontend.tmpfs || []).map(String);
+    expect(frontendTmpfs.some((t: string) => t === "/app/.next/cache" || t.startsWith("/app/.next/cache:") || t === "/app/.next/cache/images" || t.startsWith("/app/.next/cache/images:"))).toBe(true);
 
     const mongoMounts = mount("mongo");
     expect(mongoMounts.some((v: any) => v.target === "/data/db")).toBe(true);
