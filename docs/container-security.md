@@ -17,7 +17,7 @@ This document describes the Docker container hardening applied to the CPMIS stac
 | internal | `backend/internal_service/Dockerfile` | `app` (non-root, final `USER`) | FastAPI internal service. |
 | worker | `backend/internal_service/Dockerfile` | `app` (non-root, final `USER`) | Same image as internal; worker command override. |
 | mongo | `mongo:8.0` (official) | image default (entrypoint drops to mongodb user) | See exception below. |
-| mongo-init | `mongo:8.0` (official) | image default | One-shot replica-set init; read-only script mount. |
+| mongo-init | `mongo:8.0` (official) | `mongodb` (explicit non-root, Compose `user: mongodb`) | One-shot replica-set init; entrypoint override bypasses image gosu drop, so user is set explicitly. Read-only init script mount. |
 | prometheus | `prom/prometheus:v2.54.1` | image default (official) | Config/rules mounted read-only. |
 | grafana | `grafana/grafana:11.2.2` | image default (official) | Provisioning/dashboards mounted read-only. |
 | alertmanager | `prom/alertmanager:v0.27.0` | image default (official) | Config mounted read-only. |
@@ -45,6 +45,7 @@ No service uses `privileged: true` and no unnecessary `cap_add` entries are conf
 |---|---|---|---|
 | api | `/app/data/uploads` | Local object/file uploads (shared volume) | named volume |
 | frontend | `/app/data/uploads` | Shared uploads volume (existing compose mount) | named volume |
+| frontend | `/app/.next/cache` | Next.js image optimizer runtime cache (specific path; rootfs remains read-only) | tmpfs (uid/gid/mode set for `nextjs`) |
 | api/internal/worker/frontend | `/tmp` | Runtime temp files / process scratch | tmpfs |
 | worker | `/tmp/worker-heartbeat` (inside `/tmp`) | Worker liveness heartbeat file used by healthcheck | tmpfs |
 | mongo | `/data/db`, `/data/configdb` | MongoDB data/config persistence | named volumes |
@@ -95,3 +96,4 @@ docker compose --env-file .env.docker ps
 - **Worker unhealthy**: verify `INTERNAL_WORKER_HEALTH_FILE=/tmp/worker-heartbeat`, tmpfs `/tmp` is mounted, and worker process is running; check logs for `worker.heartbeat_file_write_failed`.
 - **Mongo startup/replica init failures**: do not apply `cap_drop`/`read_only`/`no-new-privileges`/arbitrary `user` to `mongo` unless validated against the official entrypoint.
 - **Grafana/Prometheus/Alertmanager startup issues after hardening**: confirm data volume mounts still exist (`/var/lib/grafana`, `/prometheus`, `/alertmanager`) and config mounts are read-only; inspect logs for permission denied on unexpected paths.
+- **Next.js image optimizer errors (`ENOENT`/`EROFS` under `.next/cache/images`)**: keep `/app/.next/cache` tmpfs mounted (writable) while rootfs remains read-only; do not disable image optimization to bypass.
