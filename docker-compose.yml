@@ -43,6 +43,9 @@ services:
         "-c",
         "until mongosh --host mongo:27017 --quiet --eval 'db.adminCommand({ping:1}).ok' >/dev/null 2>&1; do sleep 2; done; mongosh --host mongo:27017 --file /docker/mongo/init-replica.mjs"
       ]
+    # mongo:8.0 image includes a 'mongodb' user; entrypoint override bypasses image's gosu drop,
+    # so set an explicit non-root runtime user for this one-shot client-side init job.
+    user: "mongodb"
     restart: "no"
     read_only: true
     tmpfs:
@@ -138,6 +141,9 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=64m
+      # Next.js image optimizer writes under .next/cache/images; mount the existing cache dir
+      # (present in image) as writable tmpfs so read-only rootfs does not break image requests.
+      - /app/.next/cache:size=64m,uid=100,gid=101,mode=0755
     security_opt:
       - no-new-privileges:true
     cap_drop:

@@ -1,0 +1,43 @@
+﻿name: container-security-validation
+
+on:
+  push:
+    paths:
+      - ".dockerignore"
+      - "docker-compose.yml"
+      - "Dockerfile"
+      - "backend/Dockerfile"
+      - "backend/internal_service/Dockerfile"
+      - "scripts/validate-docker-build-context.mjs"
+      - "tests/unit/container-security.test.ts"
+      - ".github/workflows/container-security-validation.yml"
+  pull_request:
+    paths:
+      - ".dockerignore"
+      - "docker-compose.yml"
+      - "Dockerfile"
+      - "backend/Dockerfile"
+      - "backend/internal_service/Dockerfile"
+      - "scripts/validate-docker-build-context.mjs"
+      - "tests/unit/container-security.test.ts"
+      - ".github/workflows/container-security-validation.yml"
+  workflow_dispatch:
+
+jobs:
+  validate-container-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps --ignore-scripts
+
+      - name: Validate Docker build context excludes secrets/
+        run: npm run validate:docker-build-context
+
+      - name: Validate container security config (Compose/Dockerfiles)
+        run: npx vitest run tests/unit/container-security.test.ts

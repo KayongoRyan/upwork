@@ -43,6 +43,10 @@ COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/server.js ./server.js
 COPY --from=builder --chown=nextjs:nodejs /app/next.config.ts ./next.config.ts
 
+# Next.js image optimizer writes to .next/cache/images at runtime; create a mountpoint
+# so compose can mount a writable tmpfs for that specific path on a read-only rootfs.
+RUN mkdir -p /app/.next/cache/images && chown -R nextjs:nodejs /app/.next/cache/images
+
 USER nextjs
 
 EXPOSE 3000 3001 3002 3003 3030
