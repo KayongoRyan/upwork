@@ -1,0 +1,59 @@
+import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+
+const root = process.cwd();
+const script = fs.readFileSync(path.join(root, "scripts/collect-docker-baseline.ps1"), "utf8");
+
+describe("resource baseline collector script (Phase 5.3.2)", () => {
+  it("exposes required parameters and read-only behavior", () => {
+    for (const token of [
+      "[int]$IntervalSeconds",
+      "[int]$DurationMinutes",
+      "[string]$OutputPath",
+      "[string[]]$Services",
+      "[switch]$Once",
+      "[switch]$SkipDockerSystemDf",
+      "\"stats\", \"--no-stream\", \"--format\", \"{{json .}}\"",
+      "\"inspect\"",
+      "\"system\", \"df\"",
+    ]) {
+      expect(script).toContain(token);
+    }
+
+    // No destructive operations.
+    expect(script).not.toMatch(/\bdocker\s+(compose\s+down|system\s+prune|volume\s+rm|rm\b|rmi\b|builder\s+prune)\b/i);
+    expect(script).not.toMatch(/\bRemove-Item\b/i);
+  });
+
+  it("defines expected CSV columns and metadata outputs", () => {
+    const expectedColumns = [
+      "timestamp",
+      "sample_index",
+      "container_name",
+      "compose_service",
+      "status",
+      "running",
+      "restarting",
+      "oom_killed",
+      "restart_count",
+      "cpu_percent",
+      "mem_usage",
+      "mem_percent",
+      "net_io",
+      "block_io",
+      "pids",
+    ];
+    for (const col of expectedColumns) {
+      expect(script).toContain(col);
+    }
+    expect(script).toContain(".system-df.csv");
+    expect(script).toContain(".meta.json");
+  });
+
+  it("does not export secrets or container env", () => {
+    expect(script).not.toMatch(/Config\.Env/);
+    expect(script).not.toMatch(/--show-secrets|password/i);
+    expect(script).not.toMatch(/INTERNAL_SERVICE_KEY|MONGODB_URI|SUPABASE|GRAFANA_ADMIN_PASSWORD/);
+  });
+});

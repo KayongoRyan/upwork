@@ -6,6 +6,11 @@
 
 This document is based on inspected repo configuration/code, effective Docker Compose config, and a point-in-time runtime snapshot collected from the running local stack. It does **not** claim production load measurements.
 
+**Step 1 artifacts (baseline collection, no limits applied):**
+- `scripts/collect-docker-baseline.ps1` — Windows/PowerShell read-only Docker baseline collector (CPU/mem/PIDs/IO/state/OOM/restart + `docker system df`).
+- `docs/resource-baseline-runbook.md` — representative workload scenarios and measurement commands (frontend/API/internal/worker/MongoDB).
+- `docs/cadvisor-compatibility.md` — cAdvisor Docker Desktop/Windows compatibility and security assessment (no privileged deployment).
+
 ## 1. Existing resource-management configuration
 
 ### Compose / Docker (effective config)
@@ -250,7 +255,7 @@ Use a combination of signals (same Prometheus/Grafana stack where possible):
 
 ## 11. Proposed implementation sequence (Phase 5.3.2 follow-up)
 
-1. **Observe first (no limits):** add cAdvisor scrape + Grafana container dashboard; collect representative workload baseline (not just idle).
+1. **Observe first (no limits):** run the read-only baseline collector (`scripts/collect-docker-baseline.ps1`) and follow `docs/resource-baseline-runbook.md` to capture idle + representative workload measurements. Do not add privileged cAdvisor; only consider a minimal internal-only cAdvisor spike after compatibility validation (`docs/cadvisor-compatibility.md`).
 2. **Apply explicit logging policy only if justified:** measure log growth/rate; if Docker defaults are insufficient for ops policy, set explicit per-service logging caps (start with high-volume services).
 3. **Set conservative memory reservations/limits** for stateless app services first (`frontend`, `api`, `internal`, `worker`, `alertmanager`, `grafana`, `prometheus`) based on baseline + headroom.
 4. **Set mongo cap carefully:** add memory limit + explicit `--wiredTigerCacheSizeGB` (fraction of limit) and validate RS health/query latency.

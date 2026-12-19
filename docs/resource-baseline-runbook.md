@@ -1,0 +1,176 @@
+# Resource Baseline Runbook (Phase 5.3.2 Step 1)
+
+**Status:** Measurement procedure only — no resource limits applied.  
+**No load-test results are claimed in this document.** Run the scenarios below and record actual outputs before making sizing decisions.
+
+## Purpose
+
+Collect repeatable baseline measurements for CPMIS services before implementing container CPU/memory/PID/logging limits.
+
+Services in scope: `frontend`, `api`, `internal`, `worker`, `mongo`, `prometheus`, `grafana`, `alertmanager`, `mongo-init`.
+
+## Prerequisites
+
+- Docker Desktop running (Linux containers), Compose stack started.
+- Local secrets/env configured as usual (`.env.docker`, `secrets/*`) — do not print or copy secrets into artifacts.
+- PowerShell available (Windows). 
+- Optional: `curl` / Invoke-WebRequest, MongoDB shell (`mongosh`) access via `docker exec`.
+
+## Read-only collector (Windows/PowerShell)
+
+Script: `scripts/collect-docker-baseline.ps1`
+
+Collects per sample (CSV): timestamp, container name/service, status/running/restarting, OOMKilled, restart count, health status, CPU%, memory usage/%, net I/O, block I/O, PIDs. Also captures `docker system df` snapshots (separate CSV) and a metadata JSON.
+
+The script is read-only (no `docker prune`, no `compose down`, no volume deletion, no env/secret export).
+
+### Commands
+
+```powershell
+# Syntax check (parse only)
+powershell -NoProfile -Command '$e=$null; [void][System.Management.Automation.PSParser]::Tokenize((Get-Content -Raw "scripts/collect-docker-baseline.ps1"),[ref]$e); if($e.Count -gt 0){$e|ForEach-Object{$_.Message}; exit 1}; "SYNTAX_OK"'
+
+# 60-minute baseline, 15s interval (default)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/collect-docker-baseline.ps1 -IntervalSeconds 15 -DurationMinutes 60
+
+# Short smoke sample (one snapshot)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/collect-docker-baseline.ps1 -Once
+
+# Focus on core workload services
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/collect-docker-baseline.ps1 -IntervalSeconds 10 -DurationMinutes 30 -Services cpmis-frontend,cpmis-api,cpmis-internal,cpmis-worker,cpmis-mongo
+```
+
+Outputs (default `artifacts/resource-baseline/`): `*-docker-baseline.csv`, `*.system-df.csv`, `*.meta.json`.
+
+## Measurement rules
+
+- Capture an **idle baseline** first (no user load) for at least 10–15 minutes.
+- Run **one scenario at a time**; record start/end timestamps.
+- For each scenario record: peak CPU%, peak memory (MiB), peak PIDs, restart/OOM changes, net/block I/O deltas, and any errors.
+- Do not claim success/performance if the scenario was not executed.
+- Store artifacts locally; do not commit secrets or real production data.
+
+## 1. Frontend (Next.js) scenarios
+
+### F1. SSR navigation (manual or scripted)
+- **Execute:** with collector running, navigate through representative portal pages (admin/pm/se/qs/vertexa) including dashboard/list/detail pages. Repeat the same path 3–5 times to observe warm/cold behavior.
+- **Measure:** `cpmis-frontend` CPU/mem/PIDs from CSV; browser DevTools response times; container logs for errors (no EROFS/permission). Note `/_next/image` requests separately.
+- **Record:** pages visited, number of requests, peak CPU/mem/PIDs, any 5xx/timeout.
+
+### F2. Concurrent page requests
+- **Execute:** use a safe local load tool only against local/dev stack (e.g. `npx autocannon -c 10 -d 60 http://localhost:3000/admin` or equivalent). Adjust target path to an accessible non-destructive page.
+- **Measure:** frontend CPU/mem/PIDs, response latency/errors, Docker net/block I/O.
+- **Record:** concurrency, duration, RPS, p95 latency, error rate, peak resources. Do not run against production.
+
+### F3. Next.js image optimization
+- **Execute:** request representative optimized images via `/_next/image?url=<encoded-local-asset>&w=64&q=75` (and larger sizes used by UI) with moderate concurrency.
+- **Measure:** frontend CPU/mem/PIDs, `/app/.next/cache` tmpfs usage (`docker exec cpmis-frontend sh -lc "df -h /tmp /app/.next/cache"`), HTTP status/latency.
+- **Record:** image sizes/count, status codes, cache tmpfs usage, peak CPU/mem. Current known issue: optimizer path may return 500 in some environments (track separately; do not treat as resource baseline).
+
+## 2. Express API scenarios
+
+### A1. Authenticated API traffic (representative)
+- **Execute:** run a scripted sequence of authenticated read/write requests representative of normal PM/SE/QS usage (project list/detail, dashboard, BOQ read). Use test credentials in local dev only.
+- **Measure:** `cpmis-api` CPU/mem/PIDs, request latency/error rate, Mongo CPU/mem correlation.
+- **Record:** endpoints hit, request rate/concurrency, payload sizes, peak resources.
+
+### A2. Report/export generation
+- **Execute:** trigger report/export endpoints/jobs used by the product (monthly progress/project workbook/report export paths). Use representative project data size.
+- **Measure:** API + worker + mongo CPU/mem/PIDs/tmpfs usage (`df -h /tmp` in api/worker containers), job duration, response size/time.
+- **Record:** report type, dataset size, duration, peak resources, temp-file/tmpfs pressure.
+
+### A3. Representative payload sizes
+- **Execute:** submit typical and max-size payloads for create/update/import endpoints (including BOQ parse payloads where applicable). Stay within validation limits.
+- **Measure:** API memory/CPU spikes, request outcome, DB impact.
+- **Record:** payload bytes, endpoint, status, peak resources.
+
+## 3. FastAPI internal service scenarios
+
+### I1. Internal processing/health under load
+- **Execute:** call `/health` and representative internal endpoints (with required internal key) at low/moderate concurrency. For job-related internal endpoints, use safe test jobs only.
+- **Measure:** `cpmis-internal` CPU/mem/PIDs, latency/error rate.
+- **Record:** endpoint, concurrency, duration, p95 latency, peak resources.
+
+## 4. Worker scenarios
+
+Known registered job types (code): `internal.echo`, `boq.parse`, `analytics.project`, `analytics.predictive`, `report.monthly-progress`, `report.project-workbook`.
+
+### W1. BOQ processing
+- **Execute:** enqueue `boq.parse` jobs with representative small/medium/large valid CSV/XLSX payloads (within supported limits). Capture job IDs.
+- **Measure:** worker CPU/mem/PIDs, job duration, queue depth (`pending/running` counts), success/failure/retry counts, tmp usage.
+- **Record:** payload size/rows, duration, peak resources, outcome.
+
+### W2. Analytics/recalculation jobs
+- **Execute:** enqueue `analytics.project` and `analytics.predictive` with representative project-state payloads.
+- **Measure:** worker CPU/mem/PIDs, duration, queue depth, retries.
+- **Record:** job type, input size, duration, peak resources, outcome.
+
+### W3. Report-generation jobs
+- **Execute:** enqueue `report.monthly-progress` and `report.project-workbook` with representative state.
+- **Measure:** worker CPU/mem/PIDs/tmp, duration, queue depth.
+- **Record:** report type, input size, duration, peak resources, outcome.
+
+### Queue depth / duration measurement (Mongo)
+Run during/after worker scenarios (read-only queries):
+
+```javascript
+// docker exec -i cpmis-mongo mongosh --quiet --eval '<script>'
+db = db.getSiblingDB(process.env.MONGODB_DB || 'cpmis');
+db.background_jobs.aggregate([
+  { $group: { _id: "$status", count: { $sum: 1 } } },
+  { $sort: { _id: 1 } }
+]);
+db.background_jobs.find(
+  { status: { $in: ["pending","running","retryable","failed"] } },
+  { _id:0, jobId:1, type:1, status:1, attempts:1, maxAttempts:1, createdAt:1, startedAt:1, finishedAt:1, updatedAt:1 }
+).sort({ updatedAt: -1 }).limit(20);
+```
+
+Also compute job duration from `startedAt`/`finishedAt` for completed jobs.
+
+## 5. MongoDB scenarios
+
+### M1. Representative queries/aggregations
+- **Execute:** run representative read queries/aggregations used by dashboards/reports (project summary, BOQ totals, progress analytics). Use explain/profile only in safe local environments.
+- **Measure:** mongo CPU/mem/PIDs/block I/O, query latency.
+
+### M2. Index operations
+- **Execute:** only in disposable/local data environments if needed; capture `currentOp`/duration. Do not run risky index builds on production data.
+- **Measure:** CPU/mem/disk I/O spikes.
+
+### M3. WiredTiger cache/eviction pressure
+- **Execute:** run representative read/write workload (A/W scenarios) while sampling serverStatus.
+- **Measure:** see commands below.
+
+## 6. MongoDB measurement commands (read-only)
+
+```powershell
+docker exec -i cpmis-mongo mongosh --quiet --eval "const s=db.serverStatus(); JSON.stringify({mem:s.mem, wiredTigerCache:s.wiredTiger.cache, connections:s.connections, opcounters:s.opcounters, ts:new Date()})"
+```
+
+```powershell
+docker exec -i cpmis-mongo mongosh --quiet --eval "JSON.stringify(db.stats())"
+```
+
+```powershell
+# Focused WiredTiger cache/eviction indicators
+docker exec -i cpmis-mongo mongosh --quiet --eval "const c=db.serverStatus().wiredTiger.cache; JSON.stringify({bytes_currently_in_cache:c['bytes currently in the cache'], max_bytes_configured:c['maximum bytes configured'], dirty_bytes:c['tracked dirty bytes in the cache'], pages_evicted:c['pages evicted by application threads'], modified_pages_evicted:c['modified pages evicted'], unmodified_pages_evicted:c['unmodified pages evicted'], pages_read_into_cache:c['pages read into cache'], pages_written_from_cache:c['pages written from cache'], cache_overhead:c['percentage overhead'], tracked_bytes:c['tracked bytes belonging to internal pages in the cache']})"
+```
+
+Record samples before/during/after workload; chart or compare deltas. Do not apply `--wiredTigerCacheSizeGB` or memory limits during this step.
+
+## 7. Evidence to capture per scenario
+
+- Collector CSV + system-df CSV + meta JSON.
+- Command(s) executed (redact secrets).
+- Start/end UTC timestamps.
+- Service peak CPU/mem/PIDs and OOM/restart changes.
+- Notes on errors/timeouts (including known non-resource issues).
+- For worker: job IDs, types, queue depth, durations, retries/failures.
+
+## 8. Exit criteria for Step 1
+
+- Collector script runs on Windows and produces valid CSV/metadata.
+- At least one idle baseline capture completed.
+- At least one representative scenario executed per in-scope component (or explicitly marked “not executed” with blocker).
+- Findings fed back into `docs/resource-management.md` before any limits are proposed for implementation.
