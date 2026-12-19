@@ -31,7 +31,7 @@ The script is read-only (no `docker prune`, no `compose down`, no volume deletio
 powershell -NoProfile -Command '$e=$null; [void][System.Management.Automation.PSParser]::Tokenize((Get-Content -Raw "scripts/collect-docker-baseline.ps1"),[ref]$e); if($e.Count -gt 0){$e|ForEach-Object{$_.Message}; exit 1}; "SYNTAX_OK"'
 powershell -NoProfile -Command '$e=$null; [void][System.Management.Automation.PSParser]::Tokenize((Get-Content -Raw "scripts/validate-docker-baseline-runtime.ps1"),[ref]$e); if($e.Count -gt 0){$e|ForEach-Object{$_.Message}; exit 1}; "SYNTAX_OK"'
 
-# Runtime validation on the current Windows/Docker Desktop engine
+# Local execution harness (not CI evidence)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate-docker-baseline-runtime.ps1
 
 # 60-minute baseline, 15s interval (default)
@@ -51,9 +51,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/collect-docker-basel
 
 Outputs (default `artifacts/resource-baseline/`): `*-docker-baseline.csv`, `*.system-df.csv`, `*.meta.json`.
 
-### Runtime validation evidence (executed 2026-12-19)
+### Local execution record — not CI evidence (2026-12-19)
 
-`scripts/validate-docker-baseline-runtime.ps1` was executed against Docker Server `29.10.1`. It selected `cpmis-frontend` (running) and `cpmis-mongo-init` (exited) and passed all checks for:
+`scripts/validate-docker-baseline-runtime.ps1` was run locally against Docker Server `29.10.1`. It selected `cpmis-frontend` (running) and `cpmis-mongo-init` (exited). The local run exercised:
 
 - `docker inspect` state/running/restart count/OOMKilled parsing for running and stopped containers.
 - `docker stats` parsing and `-Services` filtering (running stats present, stopped stats blank).
@@ -62,7 +62,11 @@ Outputs (default `artifacts/resource-baseline/`): `*-docker-baseline.csv`, `*.sy
 - Metadata JSON after graceful interruption (`stop_requested=true`, `samples_collected=3`, Docker server version populated).
 - No credential assignments/URIs in generated CSV/JSON/log artifacts.
 
-Validation artifacts were written under `%TEMP%\opencode\cpmis-baseline-runtime-*`.
+Artifacts were written under `%TEMP%\opencode\cpmis-baseline-execution-*`. This is local evidence only.
+
+### CI status
+
+A workflow is defined at `.github/workflows/resource-baseline-validation.yml`. It runs PowerShell syntax checks/Vitest on `windows-latest` and executes the collector harness against real Docker CLI output on `ubuntu-latest`. **No GitHub Actions run is claimed here.** Until a workflow run is visible for the PR commit, treat the collector as locally executed but not CI-verified.
 
 ## Measurement rules
 

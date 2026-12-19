@@ -1,0 +1,75 @@
+name: Resource baseline collector
+
+on:
+  pull_request:
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static-syntax:
+    name: Static checks and PowerShell syntax
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Parse PowerShell scripts
+        shell: pwsh
+        run: |
+          $files = @(
+            'scripts/collect-docker-baseline.ps1',
+            'scripts/validate-docker-baseline-runtime.ps1'
+          )
+          foreach ($file in $files) {
+            $errors = $null
+            [void][System.Management.Automation.PSParser]::Tokenize((Get-Content -Raw $file), [ref]$errors)
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_.Message }
+              exit 1
+            }
+            Write-Host "SYNTAX_OK $file"
+          }
+
+      - name: Vitest static tests
+        run: npx vitest run tests/unit/resource-baseline-collector.test.ts tests/unit/resource-management-doc.test.ts
+
+  collector-execution:
+    name: Execute collector against Docker CLI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Docker and PowerShell
+        run: |
+          docker info --format '{{.ServerVersion}}'
+          pwsh --version
+
+      - name: Create temporary CPMIS-named containers
+        run: |
+          docker run -d --name cpmis-ci-running alpine:3.20 sleep 300
+          docker run --name cpmis-ci-stopped alpine:3.20 true
+          docker wait cpmis-ci-stopped
+          docker ps -a --filter name=cpmis-ci- --format 'table {{.Names}}\t{{.Status}}'
+
+      - name: Execute collector harness
+        shell: pwsh
+        run: |
+          ./scripts/validate-docker-baseline-runtime.ps1 -OutputRoot "$env:GITHUB_WORKSPACE/artifacts/resource-baseline-ci"
+
+      - name: Upload execution artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resource-baseline-ci
+          path: artifacts/resource-baseline-ci
+          if-no-files-found: warn

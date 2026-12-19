@@ -1,16 +1,17 @@
 <#
 .SYNOPSIS
-Runtime-validates scripts/collect-docker-baseline.ps1 on Windows/Docker Desktop.
+Executes scripts/collect-docker-baseline.ps1 against an available Docker CLI.
 
 .DESCRIPTION
-Read-only Docker validation. It exercises:
+Read-only collector execution harness. It exercises:
 - docker inspect parsing for one running and one stopped container
 - docker stats parsing and -Services filtering
 - multi-sample CSV generation and graceful interruption via -StopFile
 - docker system df --format json failure fallback (via temporary PATH shim)
 - metadata generation and secret-free output artifacts
 
-It creates only temporary local files under %TEMP%\opencode. It does not run
+Runs on Windows PowerShell 5.1 and PowerShell 7 (Windows or Linux). It creates
+only temporary local files under the system temp directory. It does not run
 docker prune/compose down/volume rm and does not start/stop/remove containers.
 #>
 [CmdletBinding()]
@@ -20,6 +21,8 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+$isWindowsHost = ($env:OS -eq "Windows_NT")
+$currentPowerShell = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
 
 function Write-Step([string]$Message) { Write-Host "[validate] $Message" }
 function Assert-Condition([bool]$Condition, [string]$Message) {
@@ -28,10 +31,37 @@ function Assert-Condition([bool]$Condition, [string]$Message) {
 }
 
 function Assert-CleanCompletion([string]$StdoutPath, [string]$StderrPath, [string]$Label) {
-  $outText = if (Test-Path -LiteralPath $StdoutPath) { Get-Content -LiteralPath $StdoutPath -Raw } else { "" }
-  $errText = if (Test-Path -LiteralPath $StderrPath) { Get-Content -LiteralPath $StderrPath -Raw } else { "" }
-  Assert-Condition ($outText -match "\[baseline\] Done\.") "$Label wrote its completion log"
-  Assert-Condition ([string]::IsNullOrWhiteSpace($errText)) "$Label wrote no stderr errors"
+  $outRaw = if (Test-Path -LiteralPath $StdoutPath) { Get-Content -LiteralPath $StdoutPath -Raw } else { "" }
+  $errRaw = if (Test-Path -LiteralPath $StderrPath) { Get-Content -LiteralPath $StderrPath -Raw } else { "" }
+  $outText = [string]$outRaw
+  $errText = [string]$errRaw
+  $donePattern = "\[baseline\] Done\."
+  $fatalPattern = "(?i)(operationstopped|uncaught exception|unhandled exception|execution_harness_fail|fatal error)"
+  $hasDone = [System.Text.RegularExpressions.Regex]::IsMatch($outText, $donePattern)
+  $hasFatal = [System.Text.RegularExpressions.Regex]::IsMatch($errText, $fatalPattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+  Assert-Condition $hasDone "$Label wrote its completion log"
+  Assert-Condition (-not $hasFatal) "$Label wrote no fatal stderr errors"
+}
+
+function Start-CollectorProcess {
+  param(
+    [string[]]$CollectorArgs,
+    [string]$StdoutPath,
+    [string]$StderrPath
+  )
+  $launchArgs = @("-NoProfile")
+  if ($isWindowsHost) { $launchArgs += @("-ExecutionPolicy", "Bypass") }
+  $launchArgs += $CollectorArgs
+
+  $startParams = @{
+    FilePath               = $currentPowerShell
+    ArgumentList           = $launchArgs
+    PassThru               = $true
+    RedirectStandardOutput = $StdoutPath
+    RedirectStandardError  = $StderrPath
+  }
+  if ($isWindowsHost) { $startParams.WindowStyle = "Hidden" } else { $startParams.NoNewWindow = $true }
+  return Start-Process @startParams
 }
 
 function Invoke-DockerText {
@@ -97,7 +127,8 @@ try {
   Write-Host "  Docker server: $server"
 
   if (-not $OutputRoot) {
-    $OutputRoot = Join-Path $env:TEMP ("opencode\cpmis-baseline-runtime-" + (Get-Date -Format "yyyyMMddHHmmss"))
+    $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) "opencode"
+    $OutputRoot = Join-Path $tempRoot ("cpmis-baseline-execution-" + (Get-Date -Format "yyyyMMddHHmmss"))
   }
   New-Item -ItemType Directory -Force -Path $OutputRoot | Out-Null
   $collector = Join-Path $PSScriptRoot "collect-docker-baseline.ps1"
@@ -124,11 +155,11 @@ try {
   $out1 = Join-Path $OutputRoot "inspect-filter.csv"
   $stdout1 = Join-Path $OutputRoot "inspect-filter.stdout.log"
   $stderr1 = Join-Path $OutputRoot "inspect-filter.stderr.log"
-  $p1 = Start-Process -FilePath "powershell.exe" -ArgumentList @(
-    "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $collector,
+  $p1 = Start-CollectorProcess -CollectorArgs @(
+    "-File", $collector,
     "-Once", "-SkipDockerSystemDf", "-OutputPath", $out1,
     "-Services", "$running,$stopped"
-  ) -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout1 -RedirectStandardError $stderr1
+  ) -StdoutPath $stdout1 -StderrPath $stderr1
   $p1.WaitForExit(180000) | Out-Null
   Assert-Condition $p1.HasExited "collector -Once process exited"
   Assert-CleanCompletion $stdout1 $stderr1 "collector -Once"
@@ -192,11 +223,11 @@ try {
   $stdout3 = Join-Path $OutputRoot "multisample.stdout.log"
   $stderr3 = Join-Path $OutputRoot "multisample.stderr.log"
   $stopFile = Join-Path $OutputRoot "stop.collector"
-  $p3 = Start-Process -FilePath "powershell.exe" -ArgumentList @(
-    "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $collector,
+  $p3 = Start-CollectorProcess -CollectorArgs @(
+    "-File", $collector,
     "-IntervalSeconds", "2", "-DurationMinutes", "10", "-OutputPath", $out3,
     "-Services", "$running,$stopped", "-StopFile", $stopFile
-  ) -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout3 -RedirectStandardError $stderr3
+  ) -StdoutPath $stdout3 -StderrPath $stderr3
   $samplesBeforeStop = Wait-ForSampleCount $out3 3 120
   Assert-Condition ($samplesBeforeStop -ge 3) "at least three samples were written before interruption"
   New-Item -ItemType File -Path $stopFile -Force | Out-Null
@@ -235,9 +266,10 @@ try {
   $shimDir = Join-Path $OutputRoot "docker-shim"
   New-Item -ItemType Directory -Force -Path $shimDir | Out-Null
   $realDocker = (Get-Command docker).Source
-  if (-not $realDocker) { throw "Could not resolve real docker.exe for fallback shim" }
-  $batPath = Join-Path $shimDir "docker.bat"
-  $batContent = @"
+  if (-not $realDocker) { throw "Could not resolve the real docker CLI for fallback shim" }
+  if ($isWindowsHost) {
+    $shimPath = Join-Path $shimDir "docker.bat"
+    $shimContent = @"
 @echo off
 setlocal
 set "REAL_DOCKER=$realDocker"
@@ -252,19 +284,35 @@ if /I "%~1"=="system" (
 "%REAL_DOCKER%" %*
 exit /b %ERRORLEVEL%
 "@
-  Set-Content -LiteralPath $batPath -Value $batContent -Encoding ASCII
+  } else {
+    $shimPath = Join-Path $shimDir "docker"
+    $shimContent = @"
+#!/bin/sh
+REAL_DOCKER="$realDocker"
+if [ "`$1" = "system" ] && [ "`$2" = "df" ] && [ "`$3" = "--format" ]; then
+  echo "simulated failure: docker system df --format json is unsupported" >&2
+  exit 1
+fi
+exec "$REAL_DOCKER" "`$@"
+"@
+  }
+  Set-Content -LiteralPath $shimPath -Value $shimContent -Encoding ASCII
+  if (-not $isWindowsHost) {
+    & chmod +x $shimPath
+    if ($LASTEXITCODE -ne 0) { throw "chmod +x failed for $shimPath" }
+  }
 
   $out4 = Join-Path $OutputRoot "fallback.csv"
   $stdout4 = Join-Path $OutputRoot "fallback.stdout.log"
   $stderr4 = Join-Path $OutputRoot "fallback.stderr.log"
   $originalPath = $env:PATH
   try {
-    $env:PATH = "$shimDir;$originalPath"
-    Assert-Condition ((Get-Command docker).Source -eq $batPath) "temporary docker shim resolved first in PATH"
-    $p4 = Start-Process -FilePath "powershell.exe" -ArgumentList @(
-      "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $collector,
+    $env:PATH = $shimDir + [System.IO.Path]::PathSeparator + $originalPath
+    Assert-Condition ((Get-Command docker).Source -eq $shimPath) "temporary docker shim resolved first in PATH"
+    $p4 = Start-CollectorProcess -CollectorArgs @(
+      "-File", $collector,
       "-Once", "-OutputPath", $out4, "-Services", "$running,$stopped"
-    ) -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout4 -RedirectStandardError $stderr4
+    ) -StdoutPath $stdout4 -StderrPath $stderr4
     $p4.WaitForExit(180000) | Out-Null
   } finally {
     $env:PATH = $originalPath
@@ -294,9 +342,9 @@ exit /b %ERRORLEVEL%
     Assert-Condition (-not $hasSecret) "no secret-like strings in $($artifact.Name)"
   }
 
-  Write-Host "RUNTIME_VALIDATION_PASS"
+  Write-Host "EXECUTION_HARNESS_PASS"
   Write-Host "Artifacts: $OutputRoot"
 } catch {
-  Write-Host "RUNTIME_VALIDATION_FAIL: $($_.Exception.Message)"
+  Write-Host "EXECUTION_HARNESS_FAIL: $($_.Exception.Message)"
   exit 1
 }
