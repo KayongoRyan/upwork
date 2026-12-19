@@ -28,8 +28,8 @@ The script is read-only (no `docker prune`, no `compose down`, no volume deletio
 
 ```powershell
 # Syntax checks (parse only)
-powershell -NoProfile -Command '$e=$null; [void][System.Management.Automation.PSParser]::Tokenize((Get-Content -Raw "scripts/collect-docker-baseline.ps1"),[ref]$e); if($e.Count -gt 0){$e|ForEach-Object{$_.Message}; exit 1}; "SYNTAX_OK"'
-powershell -NoProfile -Command '$e=$null; [void][System.Management.Automation.PSParser]::Tokenize((Get-Content -Raw "scripts/validate-docker-baseline-runtime.ps1"),[ref]$e); if($e.Count -gt 0){$e|ForEach-Object{$_.Message}; exit 1}; "SYNTAX_OK"'
+powershell -NoProfile -Command '$e=$null; [void][System.Management.Automation.PSParser]::Tokenize((Get-Content -Raw "scripts/collect-docker-baseline.ps1"),[ref]$e); if($e.Count -gt 0){$e|ForEach-Object{$_.Message}; exit 1}; Write-Output "SYNTAX_OK"'
+powershell -NoProfile -Command '$e=$null; [void][System.Management.Automation.PSParser]::Tokenize((Get-Content -Raw "scripts/validate-docker-baseline-runtime.ps1"),[ref]$e); if($e.Count -gt 0){$e|ForEach-Object{$_.Message}; exit 1}; Write-Output "SYNTAX_OK"'
 
 # Local execution harness (not CI evidence)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate-docker-baseline-runtime.ps1
@@ -200,17 +200,19 @@ and `cancelled`; the attempt counter field is `attemptsMade`.
 
 ## 6. MongoDB measurement commands (read-only)
 
+Set the database explicitly so `db.stats()` measures `vertexa_internal`, not mongosh's implicit default (`test`) database.
+
 ```powershell
-docker exec -i cpmis-mongo mongosh --quiet --eval "const s=db.serverStatus(); JSON.stringify({mem:s.mem, wiredTigerCache:s.wiredTiger.cache, connections:s.connections, opcounters:s.opcounters, ts:new Date()})"
+docker exec -i cpmis-mongo mongosh --quiet --eval "db = db.getSiblingDB('vertexa_internal'); const s=db.serverStatus(); JSON.stringify({mem:s.mem, wiredTigerCache:s.wiredTiger.cache, connections:s.connections, opcounters:s.opcounters, ts:new Date()})"
 ```
 
 ```powershell
-docker exec -i cpmis-mongo mongosh --quiet --eval "JSON.stringify(db.stats())"
+docker exec -i cpmis-mongo mongosh --quiet --eval "db = db.getSiblingDB('vertexa_internal'); JSON.stringify(db.stats())"
 ```
 
 ```powershell
 # Focused WiredTiger cache/eviction indicators
-docker exec -i cpmis-mongo mongosh --quiet --eval "const c=db.serverStatus().wiredTiger.cache; JSON.stringify({bytes_currently_in_cache:c['bytes currently in the cache'], max_bytes_configured:c['maximum bytes configured'], dirty_bytes:c['tracked dirty bytes in the cache'], pages_evicted:c['pages evicted by application threads'], modified_pages_evicted:c['modified pages evicted'], unmodified_pages_evicted:c['unmodified pages evicted'], pages_read_into_cache:c['pages read into cache'], pages_written_from_cache:c['pages written from cache'], cache_overhead:c['percentage overhead'], tracked_bytes:c['tracked bytes belonging to internal pages in the cache']})"
+docker exec -i cpmis-mongo mongosh --quiet --eval "db = db.getSiblingDB('vertexa_internal'); const c=db.serverStatus().wiredTiger.cache; JSON.stringify({bytes_currently_in_cache:c['bytes currently in the cache'], max_bytes_configured:c['maximum bytes configured'], dirty_bytes:c['tracked dirty bytes in the cache'], pages_evicted:c['pages evicted by application threads'], modified_pages_evicted:c['modified pages evicted'], unmodified_pages_evicted:c['unmodified pages evicted'], pages_read_into_cache:c['pages read into cache'], pages_written_from_cache:c['pages written from cache'], cache_overhead:c['percentage overhead'], tracked_bytes:c['tracked bytes belonging to internal pages in the cache']})"
 ```
 
 Record samples before/during/after workload; chart or compare deltas. Do not apply `--wiredTigerCacheSizeGB` or memory limits during this step.

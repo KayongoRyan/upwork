@@ -1,0 +1,18 @@
+﻿{
+    "collected_at_utc":  "2026-12-19T15:10:30.5314879Z",
+    "interval_seconds":  15,
+    "duration_minutes":  60,
+    "once":  true,
+    "services_filter":  [
+
+                        ],
+    "skip_docker_system_df":  false,
+    "stop_file":  "",
+    "stop_requested":  false,
+    "samples_collected":  1,
+    "output_csv":  "C:\\dev\\upwork\\artifacts\\resource-baseline\\20261219T151018Z-docker-baseline.csv",
+    "system_df_csv":  "C:\\dev\\upwork\\artifacts\\resource-baseline\\20261219T151018Z-docker-baseline.system-df.csv",
+    "hostname":  "PLUTO",
+    "docker_server":  "29.10.1",
+    "notes":  "Read-only baseline collection. No secrets exported. No destructive Docker commands."
+}
