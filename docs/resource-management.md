@@ -8,6 +8,7 @@ This document is based on inspected repo configuration/code, effective Docker Co
 
 **Step 1 artifacts (baseline collection, no limits applied):**
 - `scripts/collect-docker-baseline.ps1` — Windows/PowerShell read-only Docker baseline collector (CPU/mem/PIDs/IO/state/OOM/restart + `docker system df`).
+- `scripts/validate-docker-baseline-runtime.ps1` — read-only runtime validation harness (inspect/stats parsing, filtering, multi-sample CSV, `system df` fallback, metadata, graceful interruption, secret scan).
 - `docs/resource-baseline-runbook.md` — representative workload scenarios and measurement commands (frontend/API/internal/worker/MongoDB).
 - `docs/cadvisor-compatibility.md` — cAdvisor Docker Desktop/Windows compatibility and security assessment (no privileged deployment).
 

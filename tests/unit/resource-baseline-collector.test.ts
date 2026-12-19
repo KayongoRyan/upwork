@@ -14,6 +14,7 @@ describe("resource baseline collector script (Phase 5.3.2)", () => {
       "[string[]]$Services",
       "[switch]$Once",
       "[switch]$SkipDockerSystemDf",
+      "[string]$StopFile",
       "\"stats\", \"--no-stream\", \"--format\", \"{{json .}}\"",
       "\"inspect\"",
       "\"system\", \"df\"",
@@ -55,5 +56,21 @@ describe("resource baseline collector script (Phase 5.3.2)", () => {
     expect(script).not.toMatch(/Config\.Env/);
     expect(script).not.toMatch(/--show-secrets|password/i);
     expect(script).not.toMatch(/INTERNAL_SERVICE_KEY|MONGODB_URI|SUPABASE|GRAFANA_ADMIN_PASSWORD/);
+  });
+
+  it("ships a runtime validation harness for the reported issue areas", () => {
+    const validator = fs.readFileSync(path.join(root, "scripts/validate-docker-baseline-runtime.ps1"), "utf8");
+    for (const token of [
+      "docker inspect",
+      "docker stats",
+      "multiple samples",
+      "docker system df --format json fallback",
+      "metadata JSON was written after interruption",
+      "RUNTIME_VALIDATION_PASS",
+      "-StopFile",
+    ]) {
+      expect(validator).toContain(token);
+    }
+    expect(validator).not.toMatch(/\bdocker\s+(compose\s+down|system\s+prune|volume\s+rm|rm\b|rmi\b)\b/i);
   });
 });

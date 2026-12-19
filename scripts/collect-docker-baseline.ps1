@@ -15,6 +15,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/collect-docker-basel
 
 .EXAMPLE
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/collect-docker-baseline.ps1 -Once -Services cpmis-api,cpmis-mongo
+
+.EXAMPLE
+# Start a bounded run, then create the stop file to finish gracefully.
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/collect-docker-baseline.ps1 -IntervalSeconds 5 -DurationMinutes 30 -StopFile .\artifacts\resource-baseline\stop.collector
 #>
 [CmdletBinding()]
 param(
@@ -30,7 +34,11 @@ param(
 
   [switch]$Once,
 
-  [switch]$SkipDockerSystemDf
+  [switch]$SkipDockerSystemDf,
+
+  # Optional graceful early stop: create this file while collecting to stop
+  # after the current sample and still write metadata.
+  [string]$StopFile = ""
 )
 
 Set-StrictMode -Version Latest
@@ -88,6 +96,20 @@ function Test-DockerAvailable {
 function Normalize-Name([string]$Name) {
   if (-not $Name) { return "" }
   return $Name.Trim().TrimStart("/")
+}
+
+function Normalize-ServiceFilter([string[]]$Names) {
+  $items = @()
+  foreach ($entry in $Names) {
+    if ($null -eq $entry) { continue }
+    # powershell -File passes comma-separated values as a single string;
+    # interactive invocation may pass a real array. Support both.
+    foreach ($part in ($entry -split ",")) {
+      $trimmed = $part.Trim()
+      if ($trimmed) { $items += $trimmed }
+    }
+  }
+  return @($items | Select-Object -Unique)
 }
 
 function Parse-JsonLines([string]$Text) {
@@ -235,15 +257,24 @@ Ensure-ParentDir $OutputPath
 $dfOutputPath = [System.IO.Path]::ChangeExtension($OutputPath, $null).TrimEnd('.') + ".system-df.csv"
 $metaOutputPath = [System.IO.Path]::ChangeExtension($OutputPath, $null).TrimEnd('.') + ".meta.json"
 
+$Services = @(Normalize-ServiceFilter $Services)
+
 $deadline = (Get-Date).AddMinutes($DurationMinutes)
 $sampleIndex = 0
 $containerRows = @()
 $dfRows = @()
+$stopRequested = $false
 
 Write-Info "Docker available. Output: $OutputPath"
 Write-Info "IntervalSeconds=$IntervalSeconds DurationMinutes=$DurationMinutes Once=$([bool]$Once)"
+if ($StopFile) { Write-Info "StopFile=$StopFile" }
 
 do {
+  if ($StopFile -and (Test-Path -LiteralPath $StopFile)) {
+    $stopRequested = $true
+    Write-Info "Stop file found; ending after collected samples."
+    break
+  }
   $sampleIndex++
   $timestamp = Get-UtcNowIso
   try {
@@ -295,10 +326,17 @@ do {
     Write-Warning "[baseline] Sample $sampleIndex failed: $($_.Exception.Message)"
   }
 
+  if ($StopFile -and (Test-Path -LiteralPath $StopFile)) {
+    $stopRequested = $true
+    Write-Info "Stop file found; ending after sample $sampleIndex."
+    break
+  }
   if ($Once) { break }
   if ((Get-Date) -ge $deadline) { break }
   Start-Sleep -Seconds $IntervalSeconds
 } while ($true)
+
+try { $dockerServer = (Invoke-Docker @("version", "--format", "{{.Server.Version}}")).Trim() } catch { $dockerServer = "unavailable" }
 
 $meta = [ordered]@{
   collected_at_utc   = Get-UtcNowIso
@@ -307,10 +345,13 @@ $meta = [ordered]@{
   once               = [bool]$Once
   services_filter    = @($Services)
   skip_docker_system_df = [bool]$SkipDockerSystemDf
+  stop_file          = $StopFile
+  stop_requested     = [bool]$stopRequested
+  samples_collected  = $sampleIndex
   output_csv         = $OutputPath
   system_df_csv      = if ($SkipDockerSystemDf) { "" } else { $dfOutputPath }
   hostname           = $env:COMPUTERNAME
-  docker_server      = (Invoke-Docker @("version", "--format", "{{.Server.Version}}")).Trim()
+  docker_server      = $dockerServer
   notes              = "Read-only baseline collection. No secrets exported. No destructive Docker commands."
 }
 $meta | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $metaOutputPath -Encoding UTF8

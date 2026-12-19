@@ -72,6 +72,14 @@ describe("resource management audit doc (Phase 5.3.2)", () => {
     expect(doc).toMatch(/WSL2|VHDX/i);
   });
 
+  it("links the runtime validation harness and graceful-stop option", () => {
+    const runbook = read("docs/resource-baseline-runbook.md");
+    expect(doc).toContain("scripts/validate-docker-baseline-runtime.ps1");
+    expect(runbook).toContain("scripts/validate-docker-baseline-runtime.ps1");
+    expect(runbook).toContain("-StopFile");
+    expect(runbook).toMatch(/Runtime validation evidence/i);
+  });
+
   it("documents the actual worker job database and collection", () => {
     const runbook = read("docs/resource-baseline-runbook.md");
     const jobsSource = read("backend/internal_service/jobs.py");
