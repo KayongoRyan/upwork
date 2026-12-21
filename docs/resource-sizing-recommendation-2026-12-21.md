@@ -1,9 +1,8 @@
 # Resource Sizing Recommendation (Phase 5.3.2) — Provisional
 
-**Status:** Recommendation only — **no resource limits applied**.  
+**Status:** Provisional resource controls **applied in `docker-compose.yml`** (2026-12-21) and smoke-verified stable. **Not final production sizing.**  
 **Date:** 2026-12-21  
-**Basis:** Observed local Docker/Compose evidence only (idle baseline + limited sequential workload runs).  
-**Not production sizing.**
+**Basis:** Observed local Docker/Compose evidence only (idle baseline + limited sequential workload runs).
 
 ## Evidence basis (measured)
 
@@ -66,8 +65,25 @@ Headroom policy (provisional, due to limited evidence): **memory limit >= 1.5x o
 4. Recompute peaks and adjust provisional limits (especially worker and mongo) from measured workload peaks.
 5. Apply limits only in a separate, reviewed change; validate startup/health/readiness and watch OOMKilled/restarts.
 
+## Applied controls (2026-12-21)
+
+Applied to `docker-compose.yml` as provisional `cpus`, `mem_limit`, `mem_reservation`, and `pids_limit` values matching the table above (including `mongo-init` one-shot limits: 0.50 CPU / 256 MiB limit / 64 MiB reservation / 64 PIDs).
+
+## Post-apply stability verification (smoke, 2026-12-21)
+
+- `docker compose --env-file .env.docker config --quiet` passed.
+- `docker compose --env-file .env.docker up -d` recreated changed services (no `down -v`, no volume deletion).
+- All services returned healthy/running: `cpmis-mongo`, `cpmis-mongo-init` (exited, expected), `cpmis-internal`, `cpmis-api`, `cpmis-worker`, `cpmis-frontend`, `cpmis-prometheus`, `cpmis-alertmanager`, `cpmis-grafana`.
+- Docker inspect confirmed configured limits and `OOMKilled=false`, `RestartCount=0` for all long-running services after restart.
+- Functional smoke checks passed: `GET /api/v1/health` 200, `GET /api/v1/health/ready` 200 (Mongo connected), frontend `/` 200 (follow redirects), Grafana `/api/health` 200, Prometheus `/-/healthy` 200, Alertmanager `/-/healthy` 200.
+- Sequential smoke: 10/10 API health 200, 10/10 frontend root 200.
+- Internal job smoke: 1 `internal.echo` job accepted by internal service and processed by worker (`failed`, `unsupported-job-type`) — same known image-drift behavior as pre-limit evidence; not a limit-caused failure.
+- Prometheus targets: `cpmis-api=up`, `cpmis-internal=up`, `cpmis-worker=up`.
+
+**Not verified:** authenticated workloads, C1 concurrency, BOQ/report/analytics success-path jobs, sustained TSDB growth, or production-scale traffic.
+
 ## Decision
 
-- **Do not apply CPU/memory/PID limits yet as final production values.**
-- The table above is a **provisional sizing envelope** for controlled validation only, based on idle + limited sequential workload evidence.
+- Provisional limits are applied for controlled validation. **They are not final production values.**
+- Revisit after blocked/not-executed workload scenarios are measured (especially mongo/worker under real load and C1 concurrency).
 - No Kubernetes, no app-logic/security changes, and no destructive Docker actions were performed.
