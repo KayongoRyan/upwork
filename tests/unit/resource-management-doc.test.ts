@@ -147,4 +147,31 @@ describe("resource management audit doc (Phase 5.3.2)", () => {
     expect(summary).not.toContain("cloudlane");
     expect(summary).not.toContain("norf");
   });
+
+  it("keeps workload characterization runbook grounded and safe", () => {
+    const workload = read("docs/workload-characterization-runbook.md");
+
+    expect(workload).toContain("/api/v1/health");
+    expect(workload).toContain("/api/v1/health/ready");
+    expect(workload).not.toContain("/api/v1/health/live");
+    expect(workload).toMatch(/liveness/i);
+    expect(workload).toMatch(/readiness/i);
+
+    expect(workload).toContain("ConvertTo-Json -Compress");
+    expect(workload).toContain("--data-binary \"$body\"");
+    expect(workload).not.toContain('{\\"portal\\":\\"$portal\\"');
+
+    expect(workload).toMatch(/sequential request sample/i);
+    expect(workload).toMatch(/not a concurrency benchmark/i);
+    expect(workload).toMatch(/successful_requests` is 0/i);
+
+    expect(workload).toContain("vertexa_internal.internal_jobs");
+    expect(workload).toContain("attemptsMade");
+    expect(workload).toContain("$runStartUtc");
+    expect(workload).not.toContain("2026-01-01T00:00:00Z");
+
+    expect(workload).toMatch(/at least three independent runs/i);
+    expect(workload).toMatch(/C1 — Controlled concurrency/i);
+    expect(workload).toMatch(/BLOCKED by default/i);
+  });
 });
