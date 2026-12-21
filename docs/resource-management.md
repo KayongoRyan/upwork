@@ -1,21 +1,24 @@
-# Resource Management Audit (Phase 5.3.2)
+﻿# Resource Management Audit (Phase 5.3.2)
 
-**Status:** Audit only — no resource limits implemented.  
+**Status:** Audit only â€” no resource limits implemented.  
 **Date:** 2026-12-19 (corrected 2026-12-19)  
 **Scope:** Docker Compose services `frontend`, `api`, `internal`, `worker`, `mongo`, `prometheus`, `grafana`, `alertmanager`, `mongo-init` (current CPMIS local/single-host Compose architecture).
 
 This document is based on inspected repo configuration/code, effective Docker Compose config, and a point-in-time runtime snapshot collected from the running local stack. It does **not** claim production load measurements. A 15-minute idle baseline has been collected; representative BOQ/report/concurrency/database workload scenarios have **not** been executed, so no workload-behavior conclusions are drawn.
 
 **Step 1 artifacts (baseline collection, no limits applied):**
-- `scripts/collect-docker-baseline.ps1` — Windows/PowerShell read-only Docker baseline collector (CPU/mem/PIDs/IO/state/OOM/restart + `docker system df`). Raw captures are local and gitignored.
-- `scripts/validate-docker-baseline-runtime.ps1` — read-only local/CI-runnable execution harness (inspect/stats parsing, filtering, multi-sample CSV, `system df` fallback, metadata, graceful interruption, secret scan).
-- `.github/workflows/resource-baseline-validation.yml` — CI workflow for syntax/tests and collector execution against real Docker CLI output. CI is confirmed passing for commit `240ca4757f1d24919ab285890b25e9cf9fb4d830` (run 50510659925); this confirms collector workflow execution, not workload characterization.
-- `docs/resource-baseline-runbook.md` — representative workload scenarios and measurement commands (frontend/API/internal/worker/MongoDB).
-- `docs/resource-baseline-idle-summary-2026-12-19.md` — sanitized CPMIS-only idle baseline summary (no machine-specific raw artifacts).
-- `docs/cadvisor-compatibility.md` — cAdvisor Docker Desktop/Windows compatibility and security assessment (no privileged deployment).
+- `scripts/collect-docker-baseline.ps1` â€” Windows/PowerShell read-only Docker baseline collector (CPU/mem/PIDs/IO/state/OOM/restart + `docker system df`). Raw captures are local and gitignored.
+- `scripts/validate-docker-baseline-runtime.ps1` â€” read-only local/CI-runnable execution harness (inspect/stats parsing, filtering, multi-sample CSV, `system df` fallback, metadata, graceful interruption, secret scan).
+- `.github/workflows/resource-baseline-validation.yml` â€” CI workflow for syntax/tests and collector execution against real Docker CLI output. CI is confirmed passing for commit `240ca4757f1d24919ab285890b25e9cf9fb4d830` (run 50510659925); this confirms collector workflow execution, not workload characterization.
+- `docs/resource-baseline-runbook.md` â€” representative workload scenarios and measurement commands (frontend/API/internal/worker/MongoDB).
+- `docs/resource-baseline-idle-summary-2026-12-19.md` â€” sanitized CPMIS-only idle baseline summary (no machine-specific raw artifacts).
+- `docs/cadvisor-compatibility.md` â€” cAdvisor Docker Desktop/Windows compatibility and security assessment (no privileged deployment).
 
 **Step 2 artifacts (workload characterization, no limits applied):**
-- `docs/workload-characterization-runbook.md` — executable workload scenarios mapped to implemented routes/job types/services, with measurement commands (collector/Prometheus/Mongo), normal-vs-peak recording rules, and evidence template. No workload scenarios have been executed.
+- `docs/workload-characterization-runbook.md` - executable workload scenarios mapped to implemented routes/job types/services, with measurement commands (collector/Prometheus/Mongo), normal-vs-peak recording rules, and evidence template.
+- `docs/workload-evidence-summary-2026-12-21.md` - sanitized partial real workload evidence (3 independent sequential runs each for F1/A1/J1/M1 + 3 MON1 snapshots). Raw artifacts local/gitignored. No concurrency/peak claim.
+
+**Workload evidence status (2026-12-21):** Real sequential workload evidence exists for frontend public pages, API health/readiness, internal job creation, worker claim/execute lifecycle, and MongoDB read/job-store activity. C1 controlled concurrency is BLOCKED (no existing installed load-testing tool). A2/A3/D1/D2/F2/M2 remain NOT EXECUTED (no local test credentials/disposable test-data scope). J1 measured finding: `internal.echo` jobs accepted/claimed but failed with `unsupported-job-type` on the running worker image (handler exists in source) - deployment/image drift signal. No CPU/memory/PID limits applied.
 
 ## 1. Existing resource-management configuration
 
@@ -30,7 +33,7 @@ Inspected: `docker-compose.yml` + `docker compose --env-file .env.docker config 
 | PID limits (`pids_limit`) | **None**. |
 | ulimits | **None**. |
 | blkio/storage quotas | **None**. |
-| Docker logging driver/options | **`local` driver** (Docker daemon default observed: `local`, Docker Server 29.10.1). Per-container Compose/inspect config is empty (`LogConfig.Type=local`, `Config={}`) for inspected services, so **Docker `local` driver defaults apply**: `max-size=20m`, `max-file=5`, `compress=true` (default) — automatic rotation with a ~100MiB default cap per container (20MiB x 5 files). No explicit Compose `logging:` options are set. |
+| Docker logging driver/options | **`local` driver** (Docker daemon default observed: `local`, Docker Server 29.10.1). Per-container Compose/inspect config is empty (`LogConfig.Type=local`, `Config={}`) for inspected services, so **Docker `local` driver defaults apply**: `max-size=20m`, `max-file=5`, `compress=true` (default) â€” automatic rotation with a ~100MiB default cap per container (20MiB x 5 files). No explicit Compose `logging:` options are set. |
 | Restart policies | `unless-stopped` for long-running services; `mongo-init` is `no` (one-shot). |
 | Healthchecks | Present for all long-running services (and used for dependencies). |
 | tmpfs mounts | `frontend/api/internal/worker/mongo-init/prometheus/grafana/alertmanager`: `/tmp:size=64m`; `frontend` also `/app/.next/cache:size=64m,uid=100,gid=101,mode=0755`. |
@@ -130,7 +133,7 @@ Collected 2026-12-19 from local running stack (`docker stats --no-stream`, `dock
 | api | 512 MiB | 128 MiB | Observed ~83 MiB idle. JSON/report processing may spike; estimate. |
 | internal | 256 MiB | 64 MiB | Observed ~54 MiB idle. FastAPI/uvicorn single process. |
 | worker | 512 MiB | 128 MiB | Observed ~41 MiB idle but job payloads/parsing/report tasks can spike; sequential execution reduces concurrency risk. Estimate pending real job measurements. |
-| mongo | 1 GiB | 512 MiB | Observed ~295 MiB idle on 7.7 GiB Docker-visible host. Needs room for WiredTiger cache + connections + indexes; 1 GiB is a conservative dev estimate only. Must pair with explicit WiredTiger cache sizing (see §6.1). |
+| mongo | 1 GiB | 512 MiB | Observed ~295 MiB idle on 7.7 GiB Docker-visible host. Needs room for WiredTiger cache + connections + indexes; 1 GiB is a conservative dev estimate only. Must pair with explicit WiredTiger cache sizing (see Â§6.1). |
 | prometheus | 512 MiB | 128 MiB | Observed ~30 MiB idle now, but TSDB memory grows with series/chunks; estimate. |
 | grafana | 256 MiB | 64 MiB | Observed ~47 MiB idle. |
 | alertmanager | 128 MiB | 32 MiB | Observed ~17 MiB idle. |
@@ -143,7 +146,7 @@ Do not set a Mongo container memory limit without an explicit WiredTiger cache d
 - **Inspect current runtime values first (before any limit):** `db.serverStatus().wiredTiger.cache` (current bytes in cache, dirty/eviction), `db.serverStatus().mem`, `db.adminCommand({getCmdLineOpts:1})` (confirms no explicit cache setting), and host/container memory (`docker stats`, host RAM).
 - **Understand default:** MongoDB's default WiredTiger internal cache is calculated as `(RAM - 1GB) * 0.5` with bounds (or 256MB minimum in constrained cases) when not explicitly configured; in containers this can be misleading relative to intended limits. Treat default as "needs verification", not a safe assumption.
 - **Choose explicit cache when limiting memory:** set `--wiredTigerCacheSizeGB` (or config equivalent) to a value below the container memory limit, leaving headroom for mongod overhead outside WiredTiger cache (connections, aggregates/sorts, indexes, OS/filesystem cache interaction, journaling, process overhead). A conservative starting point is **~50% of container memory limit** for small dedicated DB containers, then adjust from measurements.
-- **Example (provisional):** if mongo is capped at 1 GiB, start around `0.25–0.5` GB WiredTiger cache (not 1 GiB) and measure eviction/dirty/cache pressure.
+- **Example (provisional):** if mongo is capped at 1 GiB, start around `0.25â€“0.5` GB WiredTiger cache (not 1 GiB) and measure eviction/dirty/cache pressure.
 - **Validation required after change:** RS health (`rs.status()`), startup logs (no OOM), query latency, eviction/dirty metrics, and `serverStatus().wiredTiger.cache` under representative workload.
 
 ## 7. Recommended PID limits (provisional)
@@ -217,7 +220,7 @@ Add explicit Compose `logging:` options only where there is measurable operation
 - Docker logs can still consume disk (default-capped per container, but aggregate across containers/daemon config drift matters).
 - Prometheus TSDB grows with metric cardinality (no size cap).
 - Mongo data/uploads grow without quotas.
-- Docker build cache/images already large on this machine (`Build Cache 26.52GB` observed at audit time) — operational cleanup needed.
+- Docker build cache/images already large on this machine (`Build Cache 26.52GB` observed at audit time) â€” operational cleanup needed.
 
 ## 10. Resource observability requirements (no second monitoring stack)
 
@@ -238,7 +241,7 @@ Add **cAdvisor** (single container) to existing Compose/Prometheus/Grafana stack
 | Container CPU usage | `container_cpu_usage_seconds_total` (counter; use Prometheus `rate()`) | Reliably exposed in cAdvisor container metrics reference (cpu metric). |
 | Container memory usage / working set | `container_memory_working_set_bytes`, `container_memory_usage_bytes` | Reliably exposed (memory metric). |
 | Container memory limit (for %) | `container_spec_memory_limit_bytes` | Exposed as container spec metric; value depends on container/runtime limit config. |
-| Container restarts / start changes | `container_start_time_seconds` | Exposed (spec/start metric). "Restart count" is derived in PromQL (e.g. `changes()`/`resets()` over start time) — not a single authoritative restart counter. |
+| Container restarts / start changes | `container_start_time_seconds` | Exposed (spec/start metric). "Restart count" is derived in PromQL (e.g. `changes()`/`resets()` over start time) â€” not a single authoritative restart counter. |
 | Container OOM events | `container_oom_events_total` | Present in reference but **runtime/kernel/cgroup dependent**; validate on target Docker Desktop/engine before alerting. |
 | Process/thread counts | `container_processes`, `container_threads` | Present in reference (process metrics). Availability can vary by runtime/cgroup mode; validate on target. |
 | Container filesystem usage (per container/fs) | `container_fs_usage_bytes`, `container_fs_limit_bytes` | Exposed (disk metrics). Useful, but **not complete host volume monitoring**. |
@@ -290,3 +293,4 @@ No production load testing has been performed. Before implementing limits, measu
 - Docker docs (local driver): defaults `max-size=20m`, `max-file=5`, `compress=true`; default cap described as ~100MB per container.
 - cAdvisor metrics reference reviewed (`google/cadvisor` `docs/storage/prometheus.md`, reviewed 2026-12-19) for metric names/availability notes.
 - Docs-vs-Compose check: services/mounts listed here match `docker-compose.yml`/effective config (9 services, 6 named volumes, `/tmp` tmpfs on hardened services, frontend `/app/.next/cache` tmpfs).
+
