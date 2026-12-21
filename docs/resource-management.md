@@ -1,6 +1,6 @@
 ﻿# Resource Management Audit (Phase 5.3.2)
 
-**Status:** Audit only â€” no resource limits implemented.  
+**Status:** Audit + provisional resource controls applied (2026-12-21). Limits are provisional (idle + limited sequential evidence) — not final production sizing.  
 **Date:** 2026-12-19 (corrected 2026-12-19)  
 **Scope:** Docker Compose services `frontend`, `api`, `internal`, `worker`, `mongo`, `prometheus`, `grafana`, `alertmanager`, `mongo-init` (current CPMIS local/single-host Compose architecture).
 
@@ -19,7 +19,9 @@ This document is based on inspected repo configuration/code, effective Docker Co
 - `docs/workload-evidence-summary-2026-12-21.md` - sanitized partial real workload evidence (3 independent sequential runs each for F1/A1/J1/M1 + 3 MON1 snapshots). Raw artifacts local/gitignored. No concurrency/peak claim.
 - `docs/resource-sizing-recommendation-2026-12-21.md` - provisional CPU/memory/PID/process sizing envelope derived from idle + limited sequential workload peaks (recommendation only; no limits applied).
 
-**Workload evidence status (2026-12-21):** Real sequential workload evidence exists for frontend public pages, API health/readiness, internal job creation, worker claim/execute lifecycle, and MongoDB read/job-store activity. C1 controlled concurrency is BLOCKED (no existing installed load-testing tool). A2/A3/D1/D2/F2/M2 remain NOT EXECUTED (no local test credentials/disposable test-data scope). J1 measured finding: `internal.echo` jobs accepted/claimed but failed with `unsupported-job-type` on the running worker image (handler exists in source) - deployment/image drift signal. No CPU/memory/PID limits applied.
+**Workload evidence status (2026-12-21):** Real sequential workload evidence exists for frontend public pages, API health/readiness, internal job creation, worker claim/execute lifecycle, and MongoDB read/job-store activity. C1 controlled concurrency is BLOCKED (no existing installed load-testing tool). A2/A3/D1/D2/F2/M2 remain NOT EXECUTED (no local test credentials/disposable test-data scope). J1 measured finding: `internal.echo` jobs accepted/claimed but failed with `unsupported-job-type` on the running worker image (handler exists in source) - deployment/image drift signal.
+
+**Resource controls (2026-12-21):** Provisional CPU/memory/PID limits and reservations applied in `docker-compose.yml` (see `docs/resource-sizing-recommendation-2026-12-21.md`). Post-apply smoke verification passed (all services healthy, no OOM/restarts, health/readiness/frontend/prometheus/grafana/alertmanager checks OK, internal job smoke processed). Limits remain provisional pending blocked workload/concurrency evidence.
 
 ## 1. Existing resource-management configuration
 
@@ -294,5 +296,6 @@ No production load testing has been performed. Before implementing limits, measu
 - Docker docs (local driver): defaults `max-size=20m`, `max-file=5`, `compress=true`; default cap described as ~100MB per container.
 - cAdvisor metrics reference reviewed (`google/cadvisor` `docs/storage/prometheus.md`, reviewed 2026-12-19) for metric names/availability notes.
 - Docs-vs-Compose check: services/mounts listed here match `docker-compose.yml`/effective config (9 services, 6 named volumes, `/tmp` tmpfs on hardened services, frontend `/app/.next/cache` tmpfs).
+
 
 

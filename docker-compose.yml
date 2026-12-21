@@ -10,6 +10,11 @@ services:
     volumes:
       - mongo_data:/data/db
       - mongo_config:/data/configdb
+    # Provisional resource controls (Phase 5.3.2) — based on idle+limited sequential workload evidence; validate before tightening.
+    cpus: "2.00"
+    mem_limit: 1024m
+    mem_reservation: 512m
+    pids_limit: 256
     healthcheck:
       test:
         [
@@ -47,6 +52,11 @@ services:
     # so set an explicit non-root runtime user for this one-shot client-side init job.
     user: "mongodb"
     restart: "no"
+    # Provisional resource controls (Phase 5.3.2) — one-shot init job.
+    cpus: "0.50"
+    mem_limit: 256m
+    mem_reservation: 64m
+    pids_limit: 64
     read_only: true
     tmpfs:
       - /tmp:size=64m
@@ -88,6 +98,11 @@ services:
       - "127.0.0.1:4000:4000"
     volumes:
       - uploads_data:/app/data/uploads
+    # Provisional resource controls (Phase 5.3.2) — validate with authenticated/concurrency workloads before tightening.
+    cpus: "1.00"
+    mem_limit: 256m
+    mem_reservation: 128m
+    pids_limit: 128
     read_only: true
     tmpfs:
       - /tmp:size=64m
@@ -138,6 +153,11 @@ services:
       - "3030:3030"
     volumes:
       - uploads_data:/app/data/uploads
+    # Provisional resource controls (Phase 5.3.2) — validate with authenticated/concurrency workloads before tightening.
+    cpus: "1.50"
+    mem_limit: 256m
+    mem_reservation: 128m
+    pids_limit: 128
     read_only: true
     tmpfs:
       - /tmp:size=64m
@@ -187,6 +207,11 @@ services:
       INTERNAL_SERVICE_HEALTHCHECK_MODE: fastapi
     expose:
       - "4010"
+    # Provisional resource controls (Phase 5.3.2) — validate with real processing workloads before tightening.
+    cpus: "1.00"
+    mem_limit: 192m
+    mem_reservation: 96m
+    pids_limit: 128
     read_only: true
     tmpfs:
       - /tmp:size=64m
@@ -237,6 +262,11 @@ services:
     command: ["python", "-m", "internal_service.worker"]
     expose:
       - "4020"
+    # Provisional resource controls (Phase 5.3.2) — validate with successful BOQ/report/analytics jobs before tightening.
+    cpus: "1.00"
+    mem_limit: 256m
+    mem_reservation: 96m
+    pids_limit: 128
     read_only: true
     tmpfs:
       - /tmp:size=64m
@@ -281,6 +311,11 @@ services:
       - internal_service_key
     ports:
       - "127.0.0.1:9090:9090"
+    # Provisional resource controls (Phase 5.3.2) — revisit with TSDB growth/cardinality.
+    cpus: "0.50"
+    mem_limit: 256m
+    mem_reservation: 128m
+    pids_limit: 64
     read_only: true
     tmpfs:
       - /tmp:size=64m
@@ -312,6 +347,11 @@ services:
       - alertmanager_smtp_password
     ports:
       - "127.0.0.1:9093:9093"
+    # Provisional resource controls (Phase 5.3.2).
+    cpus: "0.25"
+    mem_limit: 128m
+    mem_reservation: 64m
+    pids_limit: 64
     read_only: true
     tmpfs:
       - /tmp:size=64m
@@ -354,6 +394,11 @@ services:
       - grafana_admin_password
     ports:
       - "127.0.0.1:3005:3000"
+    # Provisional resource controls (Phase 5.3.2).
+    cpus: "0.50"
+    mem_limit: 256m
+    mem_reservation: 128m
+    pids_limit: 64
     read_only: true
     tmpfs:
       - /tmp:size=64m
