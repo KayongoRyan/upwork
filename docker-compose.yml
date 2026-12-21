@@ -1,5 +1,12 @@
 ﻿name: cpmis
 
+x-logging: &default-logging
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "5"
+    compress: "true"
+
 services:
   mongo:
     image: mongo:8.0
@@ -25,6 +32,7 @@ services:
       timeout: 5s
       retries: 20
       start_period: 20s
+    logging: *default-logging
     restart: unless-stopped
     # Security exception (documented): official mongo:8.0 entrypoint performs chown/init then drops to the mongodb user.
     # Arbitrary user/cap_drop/read_only/no-new-privileges can break that startup path; keep image defaults and validate separately.
@@ -64,6 +72,7 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    logging: *default-logging
     networks:
       - backend-net
 
@@ -122,6 +131,7 @@ services:
       timeout: 5s
       retries: 10
       start_period: 30s
+    logging: *default-logging
     restart: unless-stopped
     networks:
       - app-net
@@ -180,6 +190,7 @@ services:
       timeout: 5s
       retries: 10
       start_period: 40s
+    logging: *default-logging
     restart: unless-stopped
     networks:
       - app-net
@@ -229,6 +240,7 @@ services:
       timeout: 5s
       retries: 10
       start_period: 30s
+    logging: *default-logging
     restart: unless-stopped
     networks:
       - backend-net
@@ -284,6 +296,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+    logging: *default-logging
     restart: unless-stopped
     networks:
       - backend-net
@@ -302,6 +315,7 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=2GB
       - --web.listen-address=0.0.0.0:9090
     volumes:
       - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
@@ -329,6 +343,7 @@ services:
       timeout: 5s
       retries: 10
       start_period: 20s
+    logging: *default-logging
     restart: unless-stopped
     networks:
       - backend-net
@@ -339,6 +354,7 @@ services:
     command:
       - --config.file=/etc/alertmanager/alertmanager.yml
       - --storage.path=/alertmanager
+      - --data.retention=120h
       - --web.listen-address=0.0.0.0:9093
     volumes:
       - ./docker/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
@@ -365,6 +381,7 @@ services:
       timeout: 5s
       retries: 10
       start_period: 15s
+    logging: *default-logging
     restart: unless-stopped
     networks:
       - backend-net
@@ -412,6 +429,7 @@ services:
       timeout: 5s
       retries: 10
       start_period: 30s
+    logging: *default-logging
     restart: unless-stopped
     networks:
       - backend-net
