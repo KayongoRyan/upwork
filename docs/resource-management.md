@@ -9,10 +9,13 @@ This document is based on inspected repo configuration/code, effective Docker Co
 **Step 1 artifacts (baseline collection, no limits applied):**
 - `scripts/collect-docker-baseline.ps1` — Windows/PowerShell read-only Docker baseline collector (CPU/mem/PIDs/IO/state/OOM/restart + `docker system df`). Raw captures are local and gitignored.
 - `scripts/validate-docker-baseline-runtime.ps1` — read-only local/CI-runnable execution harness (inspect/stats parsing, filtering, multi-sample CSV, `system df` fallback, metadata, graceful interruption, secret scan).
-- `.github/workflows/resource-baseline-validation.yml` — CI workflow for syntax/tests and collector execution against real Docker CLI output; initial pushed runs failed and were corrected locally, so a new passing run is still required before CI evidence can be claimed.
+- `.github/workflows/resource-baseline-validation.yml` — CI workflow for syntax/tests and collector execution against real Docker CLI output. CI is confirmed passing for commit `240ca4757f1d24919ab285890b25e9cf9fb4d830` (run 50510659925); this confirms collector workflow execution, not workload characterization.
 - `docs/resource-baseline-runbook.md` — representative workload scenarios and measurement commands (frontend/API/internal/worker/MongoDB).
 - `docs/resource-baseline-idle-summary-2026-12-19.md` — sanitized CPMIS-only idle baseline summary (no machine-specific raw artifacts).
 - `docs/cadvisor-compatibility.md` — cAdvisor Docker Desktop/Windows compatibility and security assessment (no privileged deployment).
+
+**Step 2 artifacts (workload characterization, no limits applied):**
+- `docs/workload-characterization-runbook.md` — executable workload scenarios mapped to implemented routes/job types/services, with measurement commands (collector/Prometheus/Mongo), normal-vs-peak recording rules, and evidence template. No workload scenarios have been executed.
 
 ## 1. Existing resource-management configuration
 
