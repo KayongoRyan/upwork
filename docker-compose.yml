@@ -386,6 +386,43 @@ services:
     networks:
       - backend-net
 
+  docker-stats-exporter:
+    build:
+      context: .
+      dockerfile: docker/docker-stats-exporter/Dockerfile
+    image: cpmis-docker-stats-exporter:local
+    container_name: cpmis-docker-stats-exporter
+    environment:
+      EXPORTER_PORT: "9487"
+      EXPORTER_INTERVAL_SECONDS: "15"
+      CONTAINER_NAME_PREFIX: "cpmis-"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    expose:
+      - "9487"
+    # Production-candidate controls. Read-only exporter; docker socket is mounted read-only but Docker API access is still sensitive.
+    cpus: "0.25"
+    mem_limit: 128m
+    mem_reservation: 32m
+    pids_limit: 64
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:9487/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    logging: *default-logging
+    restart: unless-stopped
+    networks:
+      - backend-net
+
   grafana:
     image: grafana/grafana:11.2.2
     container_name: cpmis-grafana

@@ -32,7 +32,7 @@ Inspected: `docker-compose.yml` + `docker compose --env-file .env.docker config 
 | Area | Current state (observed / updated 2026-12-23) |
 |---|---|
 | CPU limits/reservations (`cpus`, `mem_reservation`) | **Production-candidate limits applied** in `docker-compose.yml` (not declared final). See `docs/resource-sizing-recommendation-2026-12-21.md` for values/rationale. |
-| Memory limits/reservations (`mem_limit`, `mem_reservation`) | **Production-candidate limits applied** (frontend/api/prometheus/grafana 256MiB, alertmanager 128MiB, internal 256MiB, worker 512MiB, mongo 1536MiB, mongo-init 256MiB). Pending final validation. |
+| Memory limits/reservations (`mem_limit`, `mem_reservation`) | **Production-candidate limits applied** (frontend/api/prometheus/grafana 256MiB, alertmanager 128MiB, internal 256MiB, worker 512MiB, mongo 1536MiB, mongo-init 256MiB, docker-stats-exporter 128MiB). Pending final validation. |
 | PID limits (`pids_limit`) | **Applied** (64/128/256 per service; see recommendation doc). |
 | ulimits | **None** (not added). |
 | blkio/storage quotas | **None** (not added). |
@@ -220,6 +220,7 @@ Add explicit Compose `logging:` options only where there is measurable operation
 - `mongo_data`/`mongo_config`, `uploads_data`, `grafana_data`: no filesystem quota/TTL/cleanup policy configured. Mongo WiredTiger cache is bounded, but persistent data growth is not.
 - `prometheus_data`/`alertmanager_data`: retention-bounded by application config, but volumes have no filesystem quota.
 - Prometheus self/Alertmanager scrape jobs and `docker/prometheus/rules/cpmis-storage-alerts.yml` now provide TSDB-retention-size and target-down alerting (verified). True host-filesystem free-space/volume-capacity alerting is still not wired (no node/volume exporter; Docker Desktop/WSL2 makes container-only disk metrics incomplete).
+- **Container CPU/memory/PID/network/block I/O in Prometheus/Grafana:** implemented via a read-only `docker-stats-exporter` service (`docker/docker-stats-exporter/`, `cpmis-docker-stats-exporter`) that reads `docker stats`/`docker inspect` (no privileged cAdvisor). Prometheus scrapes `cpmis-docker-stats` and Grafana dashboard `docker/grafana/dashboards/cpmis-container-resources.json` (`CPMIS Container Resources`) visualizes CPU/memory/PIDs/restarts/OOM/network/block I/O. Docker socket is mounted read-only (`/var/run/docker.sock:/var/run/docker.sock:ro`) which is still Docker API-sensitive; service is backend-net only, no published port, with resource/logging/health controls.
 
 ### Persistent volumes (observed)
 

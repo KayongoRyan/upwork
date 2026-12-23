@@ -23,6 +23,7 @@ describe("resource management audit doc (Phase 5.3.2)", () => {
       "grafana",
       "alertmanager",
       "mongo-init",
+      "docker-stats-exporter",
     ];
     for (const svc of services) {
       expect(compose).toMatch(new RegExp(`^\\s{2}${svc}:`, "m"));
