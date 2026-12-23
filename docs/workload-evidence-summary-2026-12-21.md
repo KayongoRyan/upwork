@@ -75,6 +75,21 @@
 
 **Measurement caveat:** iteration latency includes `docker exec` + `mongosh` process startup/connection overhead per command (3 commands per iteration), not pure MongoDB query latency. Values are still real measured workload timings for this execution method.
 
+### M2 — MongoDB write pressure (temporary test collection, cleaned up)
+
+- **Category:** MongoDB
+- **Method:** sequential `mongosh` write/read/update/aggregate operations against a temporary collection in `vertexa_internal` (created for the run only), with before/after `serverStatus`/WiredTiger snapshots and Docker baseline collector. Temporary collection was dropped after each run (cleanup of test-only data).
+- **Parameters (each run):** sequential mode; 200 docs; operations `insertMany`, `countDocuments+find(limit 10)`, `updateMany`, `aggregate`, `drop`; services monitored `cpmis-mongo,cpmis-api,cpmis-prometheus`; collector interval 5s with stop file.
+- **Not a concurrency test. Not a business-workflow write test.**
+
+| Run | Start UTC | End UTC | Docs | Ops | Total time (ms) | Read check | Update check | Dropped |
+|---|---|---:|---:|---:|---:|---|---|---|
+| M2-run1 | 2026-12-23T10:47:13.3729535Z | 2026-12-23T10:48:09.5114578Z | 200 | 5 mongosh ops | 37526 | count=200 sample=10 | matched=200 modified=200 | true |
+| M2-run2 | 2026-12-23T10:48:39.8942182Z | 2026-12-23T10:49:00.1602708Z | 200 | 5 mongosh ops | 9979 | count=200 sample=10 | matched=200 modified=200 | true |
+| M2-run3 | 2026-12-23T10:49:11.7347514Z | 2026-12-23T10:49:42.3338975Z | 200 | 5 mongosh ops | 17924 | count=200 sample=10 | matched=200 modified=200 | true |
+
+**Measurement caveat:** total time includes `docker exec` + `mongosh` startup/connection overhead per operation (5 operations per run), not pure MongoDB write latency. The temp collection was dropped after each run.
+
 ### MON1 — Monitoring surface snapshots (supporting)
 
 - **Category:** Monitoring
@@ -97,11 +112,11 @@
 | D1 BOQ import preview (upload/parse) | NOT EXECUTED | Requires authenticated session and sanitized test file + disposable project scope. |
 | D2 Document/report generation export | NOT EXECUTED | Requires authenticated session and safe project/month scope; exports may contain project data. |
 | F2 Authenticated frontend workspace navigation | NOT EXECUTED | Requires browser-authenticated session and manual interaction evidence. |
-| M2 MongoDB write pressure (representative business writes) | NOT EXECUTED | Requires authenticated safe business writes on disposable test data. |
+| M2 MongoDB write pressure (representative business writes) | PARTIAL | Safe temp-collection write/read/update/aggregate/drop runs executed (3 runs, cleaned up). Authenticated business-write-path workload (A3/M2 business scenario) still NOT EXECUTED. |
 | SMTP alert delivery verification | BLOCKED | Real SMTP config/credentials/recipient not configured. |
 
 ## Summary judgment
 
-- Real sequential workload evidence exists for frontend public pages, API health/readiness, internal job creation path, worker claim/execute path, and MongoDB read/job-store activity.
+- Real sequential workload evidence exists for frontend public pages, API health/readiness, internal job creation path, worker claim/execute path, MongoDB read/job-store activity, and MongoDB temp-collection write/read/update/aggregate activity (cleaned up).
 - The observed `internal.echo` failure mode is real evidence of runtime/worker-image behavior mismatch and should be investigated before using `internal.echo` as a success-path worker benchmark.
-- No peak-concurrency claim is made. No CPU/memory/PID limits were applied.
+- No peak-concurrency claim is made. No CPU/memory/PID limits were applied by the workload runs.

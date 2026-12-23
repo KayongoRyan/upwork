@@ -1,0 +1,58 @@
+﻿groups:
+  - name: cpmis.storage-retention
+    rules:
+      - alert: CpmisPrometheusTsdbStorageHigh
+        expr: |
+          prometheus_tsdb_retention_limit_bytes > 0
+          and
+          (
+            (prometheus_tsdb_storage_blocks_bytes + prometheus_tsdb_wal_storage_size_bytes + prometheus_tsdb_head_chunks_storage_size_bytes)
+            / prometheus_tsdb_retention_limit_bytes
+          ) > 0.85
+        for: 15m
+        labels:
+          severity: warning
+          service: prometheus
+          category: storage
+        annotations:
+          summary: "Prometheus TSDB storage is nearing retention size cap"
+          description: "Prometheus TSDB storage is above 85% of configured retention size cap for 15 minutes. Check retention settings, series cardinality, and host volume growth. This does not measure host filesystem free space."
+
+      - alert: CpmisPrometheusTsdbStorageCritical
+        expr: |
+          prometheus_tsdb_retention_limit_bytes > 0
+          and
+          (
+            (prometheus_tsdb_storage_blocks_bytes + prometheus_tsdb_wal_storage_size_bytes + prometheus_tsdb_head_chunks_storage_size_bytes)
+            / prometheus_tsdb_retention_limit_bytes
+          ) > 0.95
+        for: 10m
+        labels:
+          severity: critical
+          service: prometheus
+          category: storage
+        annotations:
+          summary: "Prometheus TSDB storage is critically near retention size cap"
+          description: "Prometheus TSDB storage is above 95% of configured retention size cap for 10 minutes. Data may be pruned by retention size policy; investigate cardinality/retention/host disk. This does not measure host filesystem free space."
+
+      - alert: CpmisPrometheusTargetDown
+        expr: up{job="cpmis-prometheus"} == 0
+        for: 2m
+        labels:
+          severity: warning
+          service: prometheus
+          category: availability
+        annotations:
+          summary: "Prometheus self-scrape target is down"
+          description: "Prometheus cannot scrape its own metrics endpoint (job=cpmis-prometheus) for more than 2 minutes. Storage-retention alerts based on Prometheus TSDB metrics may be unavailable."
+
+      - alert: CpmisAlertmanagerTargetDown
+        expr: up{job="cpmis-alertmanager"} == 0
+        for: 2m
+        labels:
+          severity: warning
+          service: alertmanager
+          category: availability
+        annotations:
+          summary: "Alertmanager metrics target is down"
+          description: "Prometheus cannot scrape Alertmanager metrics (job=cpmis-alertmanager) for more than 2 minutes. Check Alertmanager container health/logs and Prometheus target status."

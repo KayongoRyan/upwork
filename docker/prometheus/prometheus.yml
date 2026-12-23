@@ -47,3 +47,21 @@ scrape_configs:
       - targets: ["worker:4020"]
         labels:
           service: worker
+
+  - job_name: cpmis-prometheus
+    metrics_path: /metrics
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ["localhost:9090"]
+        labels:
+          service: prometheus
+
+  - job_name: cpmis-alertmanager
+    metrics_path: /metrics
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ["alertmanager:9093"]
+        labels:
+          service: alertmanager

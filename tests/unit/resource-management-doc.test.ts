@@ -72,6 +72,24 @@ describe("resource management audit doc (Phase 5.3.2)", () => {
     expect(doc).toMatch(/WSL2|VHDX/i);
   });
 
+  it("documents applied storage/retention bounds and read-only growth check", () => {
+    expect(compose).toContain("--wiredTigerCacheSizeGB");
+    expect(compose).toContain("--storage.tsdb.retention.size=2GB");
+    expect(compose).toContain("--data.retention=120h");
+    expect(compose).toContain("max-size: \"10m\"");
+    expect(compose).toContain("max-file: \"5\"");
+    expect(compose).toContain("compress: \"true\"");
+
+    expect(fs.existsSync(path.join(root, "scripts/check-docker-storage.ps1"))).toBe(true);
+    expect(doc).toContain("scripts/check-docker-storage.ps1");
+    expect(doc).toMatch(/Remaining operational gaps/i);
+
+    const policy = read("docs/storage-retention-operational-policy.md");
+    expect(doc).toContain("docs/storage-retention-operational-policy.md");
+    expect(policy).toMatch(/read-only/i);
+    expect(policy).toMatch(/No destructive Docker cleanup/i);
+  });
+
   it("separates local execution evidence from CI evidence", () => {
     const runbook = read("docs/resource-baseline-runbook.md");
     const workflow = read(".github/workflows/resource-baseline-validation.yml");
