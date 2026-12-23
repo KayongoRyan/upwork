@@ -1,8 +1,8 @@
-# Resource Sizing Recommendation (Phase 5.3.2) — Provisional
+# Resource Sizing Recommendation (Phase 5.3.2) — Production-candidate (pending validation)
 
-**Status:** Provisional resource controls **applied in `docker-compose.yml`** (2026-12-21) and smoke-verified stable. **Not final production sizing.**  
-**Date:** 2026-12-21  
-**Basis:** Observed local Docker/Compose evidence only (idle baseline + limited sequential workload runs).
+**Status:** Resource controls **applied in `docker-compose.yml`** as a **production-candidate** set (2026-12-21, updated 2026-12-23). Smoke-verified stable. **Not declared final production limits** until blocked workload evidence is collected.  
+**Date:** 2026-12-21 (updated 2026-12-23)  
+**Basis:** Observed local Docker/Compose evidence only (idle baseline + limited sequential workload runs + M2 temp-collection Mongo write proxy).
 
 ## Evidence basis (measured)
 
@@ -33,21 +33,21 @@ Peaks are the maximum observed across the idle baseline summary and the sequenti
 | alertmanager | 1.43% / n/a | 16.72% | 17.62 MiB | 18.2 MiB | 11 | 0 (idle only) | No workload-period collector sample. |
 | mongo-init | n/a | n/a | n/a | n/a | n/a | n/a | One-shot init container; exits after init. |
 
-## Provisional sizing envelope (recommendation, not applied)
+## Production-candidate limits (applied; pending final validation)
 
-Headroom policy (provisional, due to limited evidence): **memory limit >= 1.5x observed max** (rounded up to a sensible floor); **CPU limit >= 1.5x observed max burst** (rounded up); **CPU request** near observed normal/average; **PID limit >= 2x observed max** with a minimum floor. These are starting envelopes for validation, not final production limits.
+Headroom policy: memory limit >= 2x observed max where evidence is limited (or higher floor for uncertain services); CPU limit >= observed peak burst with headroom; CPU request near observed normal; PID limit >= 2x observed max with floor. Production-candidate values for this single-host Compose deployment, **not declared final** until required workload validation is completed.
 
-| Service | CPU request (provisional) | CPU limit (provisional) | Memory request (provisional) | Memory limit (provisional) | PID limit (provisional) | Process model / notes |
+| Service | CPU request | CPU limit | Mem request | Mem limit | PID limit | Process model / notes |
 |---|---:|---:|---:|---:|---:|---|
-| frontend | 0.25 CPU | 1.50 CPU | 128 MiB | 256 MiB | 128 | Single Node/Next custom server process (`server.js`) serving multiple ports; no cluster workers. Validate with authenticated UI/concurrency. |
-| api | 0.25 CPU | 1.00 CPU | 128 MiB | 256 MiB | 128 | Single Node/TSX Express process; no cluster workers. Authenticated/business/report workloads not measured. |
-| internal | 0.25 CPU | 1.00 CPU | 96 MiB | 192 MiB | 128 | Single uvicorn process (no `--workers`). Real processing jobs not measured. |
-| worker | 0.25 CPU | 1.00 CPU | 96 MiB | 256 MiB | 128 | Single async Python worker loop (sequential claim/process). Successful BOQ/report/analytics handlers may need more memory/CPU; validate before capping. |
-| mongo | 0.50 CPU | 2.00 CPU | 512 MiB | 1024 MiB | 256 | Single mongod (replica set, 1 member). WiredTiger cache defaults can exceed small limits; do not cap below validated need. Concurrency/index/write workloads not measured. |
-| prometheus | 0.10 CPU | 0.50 CPU | 128 MiB | 256 MiB | 64 | Single Prometheus process; 15d retention, no size cap. Memory grows with series/churn; re-check after longer scrape history. |
-| grafana | 0.10 CPU | 0.50 CPU | 128 MiB | 256 MiB | 64 | Single Grafana server process. Idle-only evidence. |
-| alertmanager | 0.05 CPU | 0.25 CPU | 64 MiB | 128 MiB | 64 | Single Alertmanager process. Idle-only evidence. |
-| mongo-init | n/a | n/a | n/a | n/a | n/a | One-shot init; no steady-state limit recommendation required. |
+| frontend | 0.25 CPU | 1.50 CPU | 128 MiB | 256 MiB | 128 | Single Node/Next custom server (`server.js`), multi-port; no cluster workers. ~2.4x observed max mem (106.9MiB). |
+| api | 0.25 CPU | 1.00 CPU | 128 MiB | 256 MiB | 128 | Single Node/TSX Express process. ~2.3x observed max mem (111MiB). |
+| internal | 0.25 CPU | 1.00 CPU | 96 MiB | 256 MiB | 128 | Single uvicorn process (no `--workers`). Raised to 256MiB floor for unmeasured processing jobs. |
+| worker | 0.25 CPU | 1.00 CPU | 128 MiB | 512 MiB | 128 | Single async Python sequential worker loop. 512MiB precautionary (successful BOQ/report/analytics handlers unmeasured). |
+| mongo | 0.50 CPU | 2.00 CPU | 512 MiB | 1536 MiB | 256 | Single mongod (RS, 1 member). 1536MiB for concurrency/write uncertainty; observed max 376.8MiB. |
+| prometheus | 0.10 CPU | 0.50 CPU | 128 MiB | 256 MiB | 64 | Single Prometheus; 15d retention + 2GB TSDB size cap. |
+| grafana | 0.10 CPU | 0.50 CPU | 128 MiB | 256 MiB | 64 | Single Grafana server process. |
+| alertmanager | 0.05 CPU | 0.25 CPU | 64 MiB | 128 MiB | 64 | Single Alertmanager process. |
+| mongo-init | 0.25 CPU | 0.50 CPU | 64 MiB | 256 MiB | 64 | One-shot init job. |
 
 ## Rationale
 

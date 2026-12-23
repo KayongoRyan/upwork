@@ -17,11 +17,11 @@ This document is based on inspected repo configuration/code, effective Docker Co
 **Step 2 artifacts (workload characterization, no limits applied):**
 - `docs/workload-characterization-runbook.md` - executable workload scenarios mapped to implemented routes/job types/services, with measurement commands (collector/Prometheus/Mongo), normal-vs-peak recording rules, and evidence template.
 - `docs/workload-evidence-summary-2026-12-21.md` - sanitized partial real workload evidence (3 independent sequential runs each for F1/A1/J1/M1 + 3 MON1 snapshots). Raw artifacts local/gitignored. No concurrency/peak claim.
-- `docs/resource-sizing-recommendation-2026-12-21.md` - provisional CPU/memory/PID/process sizing envelope derived from idle + limited sequential workload peaks (recommendation only; no limits applied).
+- `docs/resource-sizing-recommendation-2026-12-21.md` - production-candidate CPU/memory/PID/process sizing (applied in `docker-compose.yml`; pending final validation).
 
-**Workload evidence status (2026-12-21):** Real sequential workload evidence exists for frontend public pages, API health/readiness, internal job creation, worker claim/execute lifecycle, and MongoDB read/job-store activity. C1 controlled concurrency is BLOCKED (no existing installed load-testing tool). A2/A3/D1/D2/F2/M2 remain NOT EXECUTED (no local test credentials/disposable test-data scope). J1 measured finding: `internal.echo` jobs accepted/claimed but failed with `unsupported-job-type` on the running worker image (handler exists in source) - deployment/image drift signal.
+**Workload evidence status (2026-12-21, updated 2026-12-23):** Real sequential workload evidence exists for frontend public pages, API health/readiness, internal job creation, worker claim/execute lifecycle, MongoDB read/job-store activity, and MongoDB temp-collection write/read/update/aggregate/drop (M2 safe proxy, 3 runs, cleaned up). C1 controlled concurrency is BLOCKED (no existing installed load-testing tool). A2/A3/D1/D2/F2 and real business-write M2 remain NOT EXECUTED (no local test credentials/disposable test-data scope). J1 finding: `internal.echo` jobs accepted/claimed but failed with `unsupported-job-type` on the running worker image (handler exists in source/registry in fresh process) - runtime/image drift signal.
 
-**Resource controls (2026-12-21):** Provisional CPU/memory/PID limits and reservations applied in `docker-compose.yml` (see `docs/resource-sizing-recommendation-2026-12-21.md`). Post-apply smoke verification passed (all services healthy, no OOM/restarts, health/readiness/frontend/prometheus/grafana/alertmanager checks OK, internal job smoke processed). Limits remain provisional pending blocked workload/concurrency evidence.
+**Resource controls (2026-12-21, updated 2026-12-23):** Production-candidate CPU/memory/PID limits and reservations applied in `docker-compose.yml` (see `docs/resource-sizing-recommendation-2026-12-21.md`). Post-apply smoke verification passed after 2026-12-23 update (all services healthy, no OOM/restarts, health/readiness/frontend/prometheus/grafana/alertmanager checks OK). **Not declared final production limits**: C1 concurrency, authenticated/business/upload/report/browser workloads, real business Mongo writes, and successful worker handler-path evidence are still missing.
 
 ## 1. Existing resource-management configuration
 
@@ -29,22 +29,22 @@ This document is based on inspected repo configuration/code, effective Docker Co
 
 Inspected: `docker-compose.yml` + `docker compose --env-file .env.docker config --format json`.
 
-| Area | Current state (observed) |
+| Area | Current state (observed / updated 2026-12-23) |
 |---|---|
-| CPU limits/reservations (`deploy.resources`, `cpus`) | **None** configured on any service (effective Compose config shows no `deploy`/`cpus`). |
-| Memory limits/reservations (`mem_limit`, `deploy.resources`) | **None** configured on any service. |
-| PID limits (`pids_limit`) | **None**. |
-| ulimits | **None**. |
-| blkio/storage quotas | **None**. |
-| Docker logging driver/options | **`local` driver** (Docker daemon default observed: `local`, Docker Server 29.10.1). Per-container Compose/inspect config is empty (`LogConfig.Type=local`, `Config={}`) for inspected services, so **Docker `local` driver defaults apply**: `max-size=20m`, `max-file=5`, `compress=true` (default) â€” automatic rotation with a ~100MiB default cap per container (20MiB x 5 files). No explicit Compose `logging:` options are set. |
+| CPU limits/reservations (`cpus`, `mem_reservation`) | **Production-candidate limits applied** in `docker-compose.yml` (not declared final). See `docs/resource-sizing-recommendation-2026-12-21.md` for values/rationale. |
+| Memory limits/reservations (`mem_limit`, `mem_reservation`) | **Production-candidate limits applied** (frontend/api/prometheus/grafana 256MiB, alertmanager 128MiB, internal 256MiB, worker 512MiB, mongo 1536MiB, mongo-init 256MiB). Pending final validation. |
+| PID limits (`pids_limit`) | **Applied** (64/128/256 per service; see recommendation doc). |
+| ulimits | **None** (not added). |
+| blkio/storage quotas | **None** (not added). |
+| Docker logging driver/options | **Explicit `local` logging configured** in Compose (`max-size=10m`, `max-file=5`, `compress=true`) via `x-logging` for all services. |
 | Restart policies | `unless-stopped` for long-running services; `mongo-init` is `no` (one-shot). |
 | Healthchecks | Present for all long-running services (and used for dependencies). |
 | tmpfs mounts | `frontend/api/internal/worker/mongo-init/prometheus/grafana/alertmanager`: `/tmp:size=64m`; `frontend` also `/app/.next/cache:size=64m,uid=100,gid=101,mode=0755`. |
 | Read-only rootfs / security | Preserved (Phase 5.3.1): no-new-privileges + cap_drop ALL + read_only on hardened services; mongo exception documented. |
 | Persistent volumes | `mongo_data`, `mongo_config`, `prometheus_data`, `grafana_data`, `alertmanager_data`, `uploads_data`. |
-| Prometheus retention | `--storage.tsdb.retention.time=15d` (size cap not set). |
-| Alertmanager retention | No explicit retention flag (Alertmanager defaults apply). |
-| Mongo cache/config | No `--wiredTigerCacheSizeGB` / memory limits configured; default MongoDB behavior. |
+| Prometheus retention | `--storage.tsdb.retention.time=15d` and `--storage.tsdb.retention.size=2GB`. |
+| Alertmanager retention | `--data.retention=120h` configured. |
+| Mongo cache/config | `--wiredTigerCacheSizeGB 0.5` configured (explicit) to fit predictably under 1536MiB container limit; monitor cache/eviction under real workloads. |
 
 ### Application/runtime concurrency settings (inspected)
 
@@ -108,9 +108,9 @@ Collected 2026-12-19 from local running stack (`docker stats --no-stream`, `dock
 9. **mongo-init has no resource limits** (low impact, one-shot).
 10. **No container-level OOM/restart/cpu/memory metrics** in Prometheus/Grafana (app metrics exist, container runtime metrics do not).
 
-## 5. Recommended CPU limits and reservations (provisional)
+## 5. Recommended CPU limits and reservations (production-candidate applied)
 
-> **Do not apply yet.** Provisional starting points for single-host Docker Compose dev/small deployment. Validate with real load before tightening. Values below are **estimates** informed by one idle snapshot, not measured peak capacity requirements.
+> **Production-candidate values are applied in `docker-compose.yml` (2026-12-23).** They are not declared final production limits. See `docs/resource-sizing-recommendation-2026-12-21.md` for the applied table and evidence/validation gaps. The detailed per-service rationale below remains useful context.
 
 | Service | CPU limit (provisional) | CPU reservation (provisional) | Rationale / assumptions (estimate unless noted) |
 |---|---:|---:|---|
@@ -126,9 +126,9 @@ Collected 2026-12-19 from local running stack (`docker stats --no-stream`, `dock
 
 **Assumption (estimate):** host has >=4 CPU cores available to Docker. On smaller hosts, lower mongo/worker limits proportionally and retest startup/health.
 
-## 6. Recommended memory limits and reservations (provisional)
+## 6. Recommended memory limits and reservations (production-candidate applied)
 
-> **Do not apply yet.** Provisional values. Start with headroom above observed idle usage, then tune using peak metrics. Do **not** treat these as production-safe limits.
+> **Production-candidate values are applied in `docker-compose.yml` (2026-12-23).** Not declared final production limits. See `docs/resource-sizing-recommendation-2026-12-21.md` for the applied table and evidence/validation gaps. The detailed rationale below remains useful context.
 
 | Service | Mem limit (provisional) | Mem reservation (provisional) | Rationale / assumptions (observed + estimate) |
 |---|---:|---:|---|
@@ -152,7 +152,7 @@ Do not set a Mongo container memory limit without an explicit WiredTiger cache d
 - **Example (provisional):** if mongo is capped at 1 GiB, start around `0.25â€“0.5` GB WiredTiger cache (not 1 GiB) and measure eviction/dirty/cache pressure.
 - **Validation required after change:** RS health (`rs.status()`), startup logs (no OOM), query latency, eviction/dirty metrics, and `serverStatus().wiredTiger.cache` under representative workload.
 
-## 7. Recommended PID limits (provisional)
+## 7. Recommended PID limits (production-candidate applied)
 
 | Service | PID limit (provisional) | Rationale (estimate) |
 |---|---:|---|
@@ -199,14 +199,36 @@ Add explicit Compose `logging:` options only where there is measurable operation
 
 ## 9. Storage and retention recommendations
 
+### Implemented storage/retention controls (verified 2026-12-23)
+
+| Area | Applied control | Verified evidence |
+|---|---|---|
+| Docker container logs | `x-logging` in `docker-compose.yml`: `local`, `max-size=10m`, `max-file=5`, `compress=true` for all services | `docker inspect` on all running CPMIS containers shows bounded `local` config |
+| Prometheus TSDB | `--storage.tsdb.retention.time=15d` + `--storage.tsdb.retention.size=2GB` | `docker inspect` args on `cpmis-prometheus` |
+| Alertmanager data | `--data.retention=120h` | `docker inspect` args on `cpmis-alertmanager` |
+| MongoDB cache | `--wiredTigerCacheSizeGB 0.5` (under 1536MiB container memory limit) | `docker inspect` args on `cpmis-mongo`; API readiness OK |
+| tmpfs | `/tmp:size=64m`; frontend `/app/.next/cache:size=64m` | Compose + container inspect |
+
+### Storage growth check (read-only operational monitoring)
+
+- `scripts/check-docker-storage.ps1` — read-only check that reports `docker system df`, `docker system df -v`, CPMIS container log config, CPMIS volumes, and Prometheus/Alertmanager retention args. It does **not** prune or delete anything.
+- `docs/storage-retention-operational-policy.md` — operational policy for remaining gaps (volume quotas, upload/Mongo lifecycle, host disk alerting, safe cleanup boundaries).
+- Run periodically (host/ops cadence) to detect volume/host disk growth. Docker named volumes have no portable Compose size quota; host disk usage must be monitored externally.
+
+### Remaining operational gaps (not enforceable by Compose config alone)
+
+- `mongo_data`/`mongo_config`, `uploads_data`, `grafana_data`: no filesystem quota/TTL/cleanup policy configured. Mongo WiredTiger cache is bounded, but persistent data growth is not.
+- `prometheus_data`/`alertmanager_data`: retention-bounded by application config, but volumes have no filesystem quota.
+- Prometheus self/Alertmanager scrape jobs and `docker/prometheus/rules/cpmis-storage-alerts.yml` now provide TSDB-retention-size and target-down alerting (verified). True host-filesystem free-space/volume-capacity alerting is still not wired (no node/volume exporter; Docker Desktop/WSL2 makes container-only disk metrics incomplete).
+
 ### Persistent volumes (observed)
 
 | Volume | Purpose | Growth risk (estimate) | Recommendation |
 |---|---|---|---|
-| `mongo_data` | MongoDB data | High (documents, indexes, journal, oplog) | Monitor size; set alerts; define backup + prune policy. Pair memory cap with explicit WiredTiger cache sizing. |
+| `mongo_data` | MongoDB data | High (documents, indexes, journal, oplog) | Explicit WiredTiger cache (`0.5`) + memory cap applied. Monitor volume size; define backup + prune policy (no volume quota). |
 | `mongo_config` | Mongo configdb | Low | Keep; monitor. |
 | `uploads_data` | User uploads | High/unbounded | Add operational quota/cleanup policy and disk alerts; enforce/verify max upload size and periodic orphan cleanup. |
-| `prometheus_data` | TSDB | Medium/High over time (series churn) | Keep 15d time retention; add `--storage.tsdb.retention.size` (size based on measured disk budget) during implementation; monitor disk usage. |
+| `prometheus_data` | TSDB | Medium/High over time (series churn) | 15d time retention + 2GB size cap applied; monitor disk usage. |
 | `grafana_data` | Grafana DB/plugins/state | Low/Medium | Monitor; backup before upgrades/reset actions. |
 | `alertmanager_data` | Alert state/silences | Low | Monitor; keep small. |
 
@@ -220,10 +242,10 @@ Add explicit Compose `logging:` options only where there is measurable operation
 | `/tmp` (worker) | 64 MiB | Possibly tight for report/BOQ/analytics temp artifacts | Candidate increase to 128 MiB only with workload evidence. |
 
 ### Disk exhaustion scenarios
-- Docker logs can still consume disk (default-capped per container, but aggregate across containers/daemon config drift matters).
-- Prometheus TSDB grows with metric cardinality (no size cap).
-- Mongo data/uploads grow without quotas.
-- Docker build cache/images already large on this machine (`Build Cache 26.52GB` observed at audit time) â€” operational cleanup needed.
+- Docker logs are now explicitly capped per container (`10m x 5`, compressed), but aggregate across many containers/daemon drift still matters.
+- Prometheus TSDB is now capped by both time (`15d`) and size (`2GB`).
+- Mongo data/uploads/grafana state still grow without volume quotas or lifecycle/cleanup policy.
+- Docker build cache/images already large on this machine (`Build Cache` > 20GB observed) - operational cleanup needed (not performed here; no destructive cleanup).
 
 ## 10. Resource observability requirements (no second monitoring stack)
 
