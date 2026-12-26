@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 import QRCode from "react-qr-code";
-import { activePort, type CpmisPortalId } from "@/lib/portals";
+import type { CpmisPortalId } from "@/lib/portals";
 
 const TARGETS: Array<{ id: CpmisPortalId; label: string; description: string; base: string }> = [
   {
@@ -31,10 +31,9 @@ const TARGETS: Array<{ id: CpmisPortalId; label: string; description: string; ba
   },
 ];
 
-function signupUrl(id: CpmisPortalId, base: string) {
+function signupUrl(base: string) {
   if (typeof window === "undefined") return `${base}/signup`;
-  const port = activePort(id);
-  return `${window.location.protocol}//${window.location.hostname}:${port}${base}/signup`;
+  return `${window.location.origin}${base}/signup`;
 }
 
 const emptySubscribe = () => () => {};
@@ -45,7 +44,7 @@ export function PortalQrCodes() {
   return (
     <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
       {TARGETS.map((target) => {
-        const url = mounted ? signupUrl(target.id, target.base) : `${target.base}/signup`;
+        const url = mounted ? signupUrl(target.base) : `${target.base}/signup`;
         return (
           <div key={target.id} className="rounded-2xl border border-black/5 bg-white p-4 shadow-[0_8px_30px_rgba(0,0,0,0.03)]">
             <div className="mx-auto flex w-full max-w-[220px] items-center justify-center rounded-2xl bg-[#fcfbfa] p-3">

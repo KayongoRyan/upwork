@@ -152,15 +152,11 @@ services:
     environment:
       NODE_ENV: production
       HOST: 0.0.0.0
-      CPMIS_BIND_HOST: 0.0.0.0
+      PORT: 3000
       CPMIS_API_URL: http://api:4000
       VERTEXA_API_URL: http://api:4000
     ports:
       - "3000:3000"
-      - "3001:3001"
-      - "3002:3002"
-      - "3003:3003"
-      - "3030:3030"
     volumes:
       - uploads_data:/app/data/uploads
     # Production-candidate resource controls (Phase 5.3.2) - not final; validate with authenticated/concurrency workloads before declaring final.

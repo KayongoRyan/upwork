@@ -50,7 +50,7 @@ Inspected: `docker-compose.yml` + `docker compose --env-file .env.docker config 
 
 | Component | Setting/evidence | Current behavior (observed in code/config) |
 |---|---|---|
-| Frontend | `server.js` custom Next server | One Node process serves 5 portal listeners (3000,3001,3002,3003,3030). No cluster/workers. `keepAliveTimeout=0`, request/header timeouts set. |
+| Frontend | `npm run start` (`next start`) | One Node process serves one origin (`:3000`); `proxy.ts` routes portals by pathname. No cluster/workers; Next.js default server timeouts apply. |
 | API | `backend/Dockerfile` CMD `tsx backend/src/index.js` | Single Node/TSX process, Express API. No cluster/workers. |
 | Internal | `backend/internal_service/Dockerfile` CMD `uvicorn internal_service.main:app --host 0.0.0.0 --port 4010` | Single uvicorn process (no `--workers` configured). |
 | Worker | `internal_service/worker.py` + `config.py` | Single async Python process, sequential poll/claim/process loop (`run_once` claims one job; processes it; waits `poll_interval`). No parallel job execution. Heartbeat/lease/timeout values are env-configurable. |
@@ -114,7 +114,7 @@ Collected 2026-12-19 from local running stack (`docker stats --no-stream`, `dock
 
 | Service | CPU limit (provisional) | CPU reservation (provisional) | Rationale / assumptions (estimate unless noted) |
 |---|---:|---:|---|
-| frontend | 1.00 | 0.25 | One Node process serving 5 portals + occasional SSR/image optimizer work. Idle observed ~0.00%. |
+| frontend | 1.00 | 0.25 | One Node process serving all portals on one origin + occasional SSR/image optimizer work. Idle observed ~0.00%. |
 | api | 1.00 | 0.25 | Request bursts/report formatting possible; single process. Idle observed 1.16%. |
 | internal | 0.50 | 0.10 | Small FastAPI internal API, low observed usage (0.34%). |
 | worker | 1.00 | 0.25 | Sequential job execution but CPU-heavy jobs possible (reports/analytics/BOQ parsing). Limit prevents worker starving API/mongo. |

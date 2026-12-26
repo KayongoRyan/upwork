@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { Bell, Menu, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { Breadcrumbs } from "@/components/layout/breadcrumbs";
 import { SearchField } from "@/components/layout/search-dialog";
@@ -126,13 +125,13 @@ export function Header({
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
             <DropdownMenuItem asChild>
-              {links.settings.startsWith("http") ? <a href={links.settings}>Profile settings</a> : <Link href={links.settings} prefetch={false}>Profile settings</Link>}
+              <a href={links.settings}>Profile settings</a>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
-              {links.notifications.startsWith("http") ? <a href={links.notifications}>Notifications</a> : <Link href={links.notifications} prefetch={false}>Notifications</Link>}
+              <a href={links.notifications}>Notifications</a>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
-              {links.switchHref.startsWith("http") ? <a href={links.switchHref}>{links.switchLabel}</a> : <Link href={links.switchHref} prefetch={false}>{links.switchLabel}</Link>}
+              <a href={links.switchHref}>{links.switchLabel}</a>
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem

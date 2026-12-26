@@ -3,11 +3,10 @@ import { headers } from "next/headers";
 import { connection } from "next/server";
 import { Geist, Geist_Mono } from "next/font/google";
 import { DocumentListeners } from "@/components/document-listeners";
-import { PortalPortsProvider } from "@/components/portal-ports";
 import { SearchQueryProvider } from "@/components/search/search-query";
 import { AdminProvider } from "@/lib/data/admin-store";
 import { getSessionUser } from "@/lib/server/auth";
-import { portalByPort, readBoundPorts, requestPortFromHeaders, type CpmisPortalId } from "@/lib/portals";
+import { requestPortalFromHeaders } from "@/lib/portals";
 import { readState, scopeStateForSession } from "@/lib/server/portal-store";
 import { filterVertexaNotificationsForSession, listVertexaNotifications } from "@/lib/server/vertexa-api";
 import type { AdminState } from "@/types";
@@ -30,14 +29,6 @@ export const metadata: Metadata = {
   },
   description: "Construction Project Management Information System — administrator preview.",
 };
-
-function requestPortal(headers: Headers): CpmisPortalId {
-  const port =
-    requestPortFromHeaders(headers) ?? (headers.get("x-forwarded-proto") === "https" ? 443 : 80);
-  const portal = portalByPort(port);
-  // The public site shares this layout but has no portal workspace of its own.
-  return portal && portal.id !== "vertexa" ? portal.id : "administrator";
-}
 
 const EMPTY_STATE: AdminState = {
   projects: [],
@@ -87,7 +78,7 @@ const EMPTY_STATE: AdminState = {
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   await connection();
   const requestHeaders = await headers();
-  const portal = requestPortal(requestHeaders);
+  const portal = requestPortalFromHeaders(requestHeaders);
   const session = await getSessionUser(portal);
   const [initialState, initialNotifications] = session
     ? await Promise.all([
@@ -101,11 +92,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       <body className="min-h-full">
         <DocumentListeners />
         <SearchQueryProvider query={query}>
-          <PortalPortsProvider ports={readBoundPorts()}>
-            <AdminProvider portal={portal} initialState={initialState} initialNotifications={initialNotifications} session={session}>
-              {children}
-            </AdminProvider>
-          </PortalPortsProvider>
+          <AdminProvider portal={portal} initialState={initialState} initialNotifications={initialNotifications} session={session}>
+            {children}
+          </AdminProvider>
         </SearchQueryProvider>
       </body>
     </html>

@@ -17,7 +17,7 @@ This runbook builds on:
 
 | Service | Container | Role | Notes for workload characterization |
 |---|---|---|---|
-| `frontend` | `cpmis-frontend` | Next.js web app / BFF (`:3000-3003,:3030`) | Public page loads, authenticated UI navigation, BFF API calls. |
+| `frontend` | `cpmis-frontend` | Next.js web app / BFF (single origin `:3000`, pathname-routed portals) | Public page loads, authenticated UI navigation, BFF API calls. |
 | `api` | `cpmis-api` | Express CPMIS API (`127.0.0.1:4000`) | Auth, portal state/actions, business CRUD, reports, BOQ import, job creation endpoints. |
 | `internal` | `cpmis-internal` | FastAPI internal service (`:4010`, internal only) | Job API, coordination, `/health`, `/ready`, `/metrics` (auth). |
 | `worker` | `cpmis-worker` | Background worker | Executes queued jobs; exposes Prometheus metrics on `:4020` (internal). |

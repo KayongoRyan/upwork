@@ -92,8 +92,8 @@ describe("real session cookie auth", () => {
     const agent = request.agent(app);
     const signIn = await agent
       .post("/api/v1/cpmis/auth/sign-in")
-      .set("Origin", "http://localhost:3030")
-      .set("Host", "localhost:3030")
+      .set("Origin", "http://localhost:3000")
+      .set("Host", "localhost:3000")
       .send({ portal: "project_manager", email: pm.email, password: "Password123!" });
 
     expect(signIn.status).toBe(200);
@@ -106,8 +106,8 @@ describe("real session cookie auth", () => {
 
     const sessionRes = await agent
       .get("/api/v1/cpmis/auth/session/project_manager")
-      .set("Origin", "http://localhost:3030")
-      .set("Host", "localhost:3030");
+      .set("Origin", "http://localhost:3000")
+      .set("Host", "localhost:3000");
     expect(sessionRes.status).toBe(200);
     expect(sessionRes.body.ok).toBe(true);
     expect(sessionRes.body.user.email.toLowerCase()).toBe(pm.email.toLowerCase());
@@ -116,8 +116,8 @@ describe("real session cookie auth", () => {
     // Protected business endpoint should accept the real session cookie.
     const projectsRes = await agent
       .get("/api/v1/cpmis/business/projects")
-      .set("Origin", "http://localhost:3030")
-      .set("Host", "localhost:3030");
+      .set("Origin", "http://localhost:3000")
+      .set("Host", "localhost:3000");
     expect(projectsRes.status).toBe(200);
     expect(projectsRes.body.ok).toBe(true);
     expect(Array.isArray(projectsRes.body.items)).toBe(true);
@@ -126,8 +126,8 @@ describe("real session cookie auth", () => {
     const csrfToken = sessionRes.body.user.csrfToken;
     const createTask = await agent
       .post("/api/v1/cpmis/business/tasks")
-      .set("Origin", "http://localhost:3030")
-      .set("Host", "localhost:3030")
+      .set("Origin", "http://localhost:3000")
+      .set("Host", "localhost:3000")
       .set("x-csrf-token", csrfToken)
       .send({
         projectId: managedProject.id,
@@ -154,15 +154,15 @@ describe("real session cookie auth", () => {
     const agent = request.agent(app);
     const signIn = await agent
       .post("/api/v1/cpmis/auth/sign-in")
-      .set("Origin", "http://localhost:3030")
-      .set("Host", "localhost:3030")
+      .set("Origin", "http://localhost:3000")
+      .set("Host", "localhost:3000")
       .send({ portal: "project_manager", email: pm.email, password: "Password123!" });
     expect(signIn.status).toBe(200);
 
     const badCsrf = await agent
       .post("/api/v1/cpmis/business/tasks")
-      .set("Origin", "http://localhost:3030")
-      .set("Host", "localhost:3030")
+      .set("Origin", "http://localhost:3000")
+      .set("Host", "localhost:3000")
       .set("x-csrf-token", "bad-token")
       .send({
         projectId: state.projects.find((p: any) => p.managerId === pm.id)?.id ?? state.projects[0].id,

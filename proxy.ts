@@ -1,63 +1,38 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { portalByPort, portalForPath, requestPortFromHeaders } from "@/lib/portals";
+import { portalForPath } from "@/lib/portals";
 
-function redirect(location: string, fromPort: number) {
-  const target = new URL(location);
-  // Next treats :3000 as this process's origin and rewrites that Location to a
-  // relative path, which would keep the browser on the other portal's port.
-  if (target.port === "3000" && fromPort !== 3000) {
-    const safe = location.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
-    return new NextResponse(
-      `<!doctype html><meta http-equiv="refresh" content="0;url=${safe}"><script>location.replace(${JSON.stringify(location)})</script>`,
-      { status: 200, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } },
-    );
-  }
+function redirect(location: URL) {
   return new NextResponse(null, {
     status: 307,
-    headers: { Location: location },
+    headers: { Location: location.toString() },
   });
 }
 
-function rememberPorts(request: NextRequest) {
-  const raw = request.headers.get("x-cpmis-ports");
-  if (!raw) return;
-  try {
-    const parsed = JSON.parse(raw) as Record<string, number>;
-    globalThis.__cpmisPorts = { ...globalThis.__cpmisPorts, ...parsed };
-  } catch {
-    /* A bad header must not block the page. */
-  }
-}
-
-function forward(request: NextRequest) {
+function forward(request: NextRequest, portalId: string | null) {
   const headers = new Headers(request.headers);
+  // Never trust client-supplied portal/query headers.
+  headers.delete("x-cpmis-portal");
+  headers.delete("x-cpmis-q");
   headers.set("x-cpmis-q", request.nextUrl.searchParams.get("q") ?? "");
+  if (portalId) headers.set("x-cpmis-portal", portalId);
   return NextResponse.next({ request: { headers } });
 }
 
 export function proxy(request: NextRequest) {
-  rememberPorts(request);
-  const port =
-    requestPortFromHeaders(request.headers) ?? (request.nextUrl.protocol === "https:" ? 443 : 80);
-  const here = portalByPort(port);
-  if (!here) return forward(request);
-
   const { pathname, search } = request.nextUrl;
-  const local = `http://localhost:${port}`;
+
   if (pathname === "/") {
-    return redirect(`${local}${here.home}`, port);
+    return redirect(new URL(`/admin${search}`, request.nextUrl.origin));
   }
 
-  const owner = portalForPath(pathname);
-  if (owner && owner.port !== port) {
-    return redirect(`http://localhost:${owner.port}${pathname}${search}`, port);
+  // Next normalizes /_next/data/<buildId>/<page>.json to <page> before proxy runs,
+  // so data requests are routed to the same portal as their page.
+  const portal = portalForPath(pathname);
+  if (!portal) {
+    return redirect(new URL("/admin", request.nextUrl.origin));
   }
 
-  if (!pathname.startsWith(here.basePath)) {
-    return redirect(`${local}${here.home}`, port);
-  }
-
-  return forward(request);
+  return forward(request, portal.id);
 }
 
 export const config = {

@@ -31,7 +31,7 @@ function parseCsv(value, fallback = []) {
 
 const corsOrigins = parseCsv(
   process.env.CORS_ORIGINS,
-  isProduction ? [] : ["http://localhost:3030", "http://localhost:3000", "http://localhost:3001", "http://localhost:3002", "http://localhost:3003"],
+  isProduction ? [] : ["http://localhost:3000"],
 );
 
 const apiKey = process.env.VERTEXA_API_KEY?.trim() || process.env.API_KEY?.trim() || (isProduction ? "" : "dev-vertexa-api-key");

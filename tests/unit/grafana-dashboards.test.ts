@@ -9,7 +9,7 @@ const DS_PATH = path.join(ROOT, "docker/grafana/provisioning/datasources/prometh
 const PROVIDER_PATH = path.join(ROOT, "docker/grafana/provisioning/dashboards/dashboards.yml");
 const COMPOSE_PATH = path.join(ROOT, "docker-compose.yml");
 
-function read(file) {
+function read(file: string) {
   return fs.readFileSync(file, "utf8");
 }
 
@@ -17,7 +17,7 @@ function listDashboards() {
   return fs.readdirSync(DASH_DIR).filter((f) => f.endsWith(".json")).sort();
 }
 
-function extractExprs(obj, out = []) {
+function extractExprs(obj: unknown, out: string[] = []): string[] {
   if (Array.isArray(obj)) {
     for (const v of obj) extractExprs(v, out);
     return out;
@@ -31,7 +31,7 @@ function extractExprs(obj, out = []) {
   return out;
 }
 
-function metricNamesFromExpr(expr) {
+function metricNamesFromExpr(expr: string) {
   // capture metric names (Prometheus identifier) that are not function keywords
   const funcs = new Set([
     "sum","rate","histogram_quantile","increase","clamp_min","avg","min","max","count","by","le","and","or","unless","on","ignoring","group_left","group_right","offset","bool"
@@ -69,7 +69,7 @@ function parseInstrumentation() {
   return metrics;
 }
 
-function extractLabelsFromExpr(expr, metricName) {
+function extractLabelsFromExpr(expr: string, metricName: string) {
   const labels = new Set();
   // selector labels: metric{a="b",c=~"d"}
   const selRe = new RegExp(String.raw`\b${metricName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\s*\{([^}]*)\}`, "g");
@@ -108,7 +108,7 @@ describe("Grafana dashboards/provisioning", () => {
     for (const d of dashboards) {
       const panels = d.json.panels || [];
       expect(panels.length).toBeGreaterThan(0);
-      const ids = panels.map((p) => p.id);
+      const ids = panels.map((p: { id: number }) => p.id);
       expect(new Set(ids).size).toBe(ids.length);
       for (const p of panels) {
         expect(typeof p.title).toBe("string");
@@ -127,7 +127,7 @@ describe("Grafana dashboards/provisioning", () => {
     }
   });
 
-  function resolveMetric(name) {
+  function resolveMetric(name: string) {
     if (instrumentation.has(name)) return { base: name, labels: new Set(instrumentation.get(name)) };
     for (const suffix of ["_bucket", "_sum", "_count"]) {
       if (name.endsWith(suffix)) {
@@ -164,7 +164,7 @@ describe("Grafana dashboards/provisioning", () => {
         for (const name of names) {
           const resolved = resolveMetric(name);
           expect(resolved, `unknown metric ${name} in ${d.file}`).not.toBeNull();
-          const allowed = new Set(resolved.labels);
+          const allowed = new Set(resolved?.labels);
           // allow le for histogram quantile by() patterns
           allowed.add("le");
           const used = extractLabelsFromExpr(expr, name);
@@ -201,7 +201,7 @@ describe("Grafana dashboards/provisioning", () => {
       expect(prom).toContain(`job_name: ${job}`);
     }
     const health = dashboards.find((d) => d.json.uid === "cpmis-service-health");
-    const exprs = extractExprs(health.json).join("\n");
+    const exprs = extractExprs(health?.json).join("\n");
     for (const job of ["cpmis-api", "cpmis-internal", "cpmis-worker"]) {
       expect(exprs).toContain(job);
     }

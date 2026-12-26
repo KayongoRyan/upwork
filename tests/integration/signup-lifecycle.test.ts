@@ -93,8 +93,8 @@ describe("signup lifecycle (all portals)", () => {
 
       const requestOtp = await agent
         .post("/api/v1/cpmis/auth/signup/request-otp")
-        .set("Origin", "http://localhost:3030")
-        .set("Host", "localhost:3030")
+        .set("Origin", "http://localhost:3000")
+        .set("Host", "localhost:3000")
         .send({
           portal: cfg.portal,
           firstName: "Test",
@@ -112,8 +112,8 @@ describe("signup lifecycle (all portals)", () => {
 
       const verify = await agent
         .post("/api/v1/cpmis/auth/signup/verify-otp")
-        .set("Origin", "http://localhost:3030")
-        .set("Host", "localhost:3030")
+        .set("Origin", "http://localhost:3000")
+        .set("Host", "localhost:3000")
         .send({
           portal: cfg.portal,
           challengeId: requestOtp.body.challengeId,
@@ -128,8 +128,8 @@ describe("signup lifecycle (all portals)", () => {
 
       const session = await agent
         .get(`/api/v1/cpmis/auth/session/${cfg.portal}`)
-        .set("Origin", "http://localhost:3030")
-        .set("Host", "localhost:3030");
+        .set("Origin", "http://localhost:3000")
+        .set("Host", "localhost:3000");
       expect(session.status, `${cfg.portal} session`).toBe(200);
       expect(session.body.ok).toBe(true);
       expect(session.body.user.email.toLowerCase()).toBe(email);
@@ -137,15 +137,15 @@ describe("signup lifecycle (all portals)", () => {
 
       const state = await agent
         .get(`/api/v1/cpmis/portal/${cfg.portal}/state`)
-        .set("Origin", "http://localhost:3030")
-        .set("Host", "localhost:3030");
+        .set("Origin", "http://localhost:3000")
+        .set("Host", "localhost:3000");
       expect(state.status, `${cfg.portal} state`).toBe(200);
       expect(state.body).toBeTruthy();
 
       const signOut = await agent
         .post("/api/v1/cpmis/auth/sign-out")
-        .set("Origin", "http://localhost:3030")
-        .set("Host", "localhost:3030")
+        .set("Origin", "http://localhost:3000")
+        .set("Host", "localhost:3000")
         .send({ portal: cfg.portal, csrfToken: session.body.user.csrfToken });
       expect(signOut.status, `${cfg.portal} sign-out`).toBe(200);
       expect(signOut.body.ok).toBe(true);

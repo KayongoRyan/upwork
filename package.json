@@ -3,11 +3,11 @@
     "version": "0.1.0",
     "private": true,
     "scripts": {
-        "dev": "node server.js --dev",
+        "dev": "next dev",
         "dev:backend": "tsx watch backend/src/index.js",
         "mongo:local": "node backend/scripts/mongo-local.mjs",
         "build": "next build",
-        "start": "node server.js",
+        "start": "next start",
         "lint": "eslint",
         "test": "vitest run",
         "test:watch": "vitest",

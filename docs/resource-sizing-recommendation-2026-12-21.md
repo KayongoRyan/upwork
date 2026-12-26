@@ -39,7 +39,7 @@ Headroom policy: memory limit >= 2x observed max where evidence is limited (or h
 
 | Service | CPU request | CPU limit | Mem request | Mem limit | PID limit | Process model / notes |
 |---|---:|---:|---:|---:|---:|---|
-| frontend | 0.25 CPU | 1.50 CPU | 128 MiB | 256 MiB | 128 | Single Node/Next custom server (`server.js`), multi-port; no cluster workers. ~2.4x observed max mem (106.9MiB). |
+| frontend | 0.25 CPU | 1.50 CPU | 128 MiB | 256 MiB | 128 | Single standard Next.js server (`next start`), one origin with pathname routing; no cluster workers. ~2.4x observed max mem (106.9MiB). |
 | api | 0.25 CPU | 1.00 CPU | 128 MiB | 256 MiB | 128 | Single Node/TSX Express process. ~2.3x observed max mem (111MiB). |
 | internal | 0.25 CPU | 1.00 CPU | 96 MiB | 256 MiB | 128 | Single uvicorn process (no `--workers`). Raised to 256MiB floor for unmeasured processing jobs. |
 | worker | 0.25 CPU | 1.00 CPU | 128 MiB | 512 MiB | 128 | Single async Python sequential worker loop. 512MiB precautionary (successful BOQ/report/analytics handlers unmeasured). |

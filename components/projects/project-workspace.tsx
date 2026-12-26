@@ -10,7 +10,6 @@ import { Badge } from "@/components/ui/badge";
 import { lineActual, lineEstimate, lineVariance } from "@/lib/boq";
 import { useAdmin } from "@/lib/data/admin-store";
 import { documentCategoryLabel, issuedRevision, issueWarning, latestRevision, standing, standingLabel } from "@/lib/documents";
-import { portalUrl } from "@/lib/portals";
 import { roleLabel } from "@/lib/labels";
 import {
   milestoneState,
@@ -274,7 +273,7 @@ export function ProjectWorkspace({ portal }: { portal: "admin" | "pm" | "se" | "
 
           <Section id="documents" title="Documents" hint="Controlled revisions for this project. Build from the issued revision only.">
             <a
-              href={portal === "admin" ? `/admin/documents?project=${project.id}` : portalUrl("administrator", `/admin/documents?project=${project.id}`)}
+              href={`/admin/documents?project=${project.id}`}
               className="mb-3 inline-block text-sm font-medium text-accent hover:underline"
             >
               Open the register

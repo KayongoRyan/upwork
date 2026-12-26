@@ -10,12 +10,12 @@ const PROM = path.join(ROOT, "docker/prometheus/prometheus.yml");
 const AM = path.join(ROOT, "docker/alertmanager/alertmanager.yml");
 const COMPOSE = path.join(ROOT, "docker-compose.yml");
 
-function read(p) { return fs.readFileSync(p, "utf8"); }
+function read(p: string) { return fs.readFileSync(p, "utf8"); }
 
-function parseAlerts(yaml) {
+function parseAlerts(yaml: string) {
   // Simple parser for our controlled rule file structure.
   const blocks = yaml.split(/\n\s+- alert: /g).slice(1);
-  return blocks.map((b) => {
+  return blocks.map((b): { name: string; expr: string; for?: string; severity?: string; service?: string; labels: Record<string, string>; raw: string } => {
     const name = b.split("\n")[0].trim();
     const exprMatch = b.match(/\n\s+expr: \|([\s\S]*?)\n\s+for: /) || b.match(/\n\s+expr: ([^\n]+)\n/);
     const expr = exprMatch ? exprMatch[1].replace(/^[ ]{10}/gm, "").trim() : "";
@@ -23,7 +23,7 @@ function parseAlerts(yaml) {
     const sevMatch = b.match(/\n\s+severity: ([^\n]+)/);
     const svcMatch = b.match(/\n\s+service: ([^\n]+)/);
     const labelsBlock = b.match(/\n\s+labels:\n([\s\S]*?)\n\s+annotations:/);
-    const labels = {};
+    const labels: Record<string, string> = {};
     if (labelsBlock) {
       for (const m of labelsBlock[1].matchAll(/\n\s+([a-zA-Z0-9_]+): ([^\n]+)/g)) labels[m[1]] = m[2].trim();
     }
@@ -45,7 +45,7 @@ function parseInstrumentation() {
   return metrics;
 }
 
-function metricNamesFromExpr(expr) {
+function metricNamesFromExpr(expr: string) {
   const funcs = new Set(["sum","rate","histogram_quantile","increase","clamp_min","avg","min","max","count","by","le","and","or","unless","on","ignoring","group_left","group_right","offset","bool","vector"]);
   const names = [];
   for (const m of expr.matchAll(/\b([a-zA-Z_:][a-zA-Z0-9_:]*)\b/g)) {
@@ -56,7 +56,7 @@ function metricNamesFromExpr(expr) {
   return names;
 }
 
-function resolveMetric(name, instrumentation) {
+function resolveMetric(name: string, instrumentation: Map<string, Set<string>>) {
   if (instrumentation.has(name)) return { base: name, labels: new Set(instrumentation.get(name)) };
   for (const suffix of ["_bucket", "_sum", "_count"]) {
     if (name.endsWith(suffix)) {
@@ -71,8 +71,8 @@ function resolveMetric(name, instrumentation) {
   return null;
 }
 
-function extractLabelsFromExpr(expr, metricName) {
-  const labels = new Set();
+function extractLabelsFromExpr(expr: string, metricName: string) {
+  const labels = new Set<string>();
   const selRe = new RegExp(String.raw`\b${metricName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\s*\{([^}]*)\}`, "g");
   for (const m of expr.matchAll(selRe)) {
     for (const lm of m[1].matchAll(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:=|!=|=~|!~)/g)) labels.add(lm[1]);
@@ -108,7 +108,7 @@ describe("Alerting config (Phase 5.2.4)", () => {
     for (const a of alerts) {
       expect(["warning","critical"], `${a.name} severity`).toContain(a.severity);
       expect(typeof a.service).toBe("string");
-      expect(a.service.length, `${a.name} service`).toBeGreaterThan(0);
+      expect(a.service?.length, `${a.name} service`).toBeGreaterThan(0);
       expect(a.for, `${a.name} for`).toBeTruthy();
       expect(a.raw).toContain("summary:");
       expect(a.raw).toContain("description:");
@@ -122,7 +122,7 @@ describe("Alerting config (Phase 5.2.4)", () => {
       for (const name of names) {
         const resolved = resolveMetric(name, instrumentation);
         expect(resolved, `${a.name} unknown metric ${name}`).not.toBeNull();
-        const allowed = new Set(resolved.labels);
+        const allowed = new Set(resolved?.labels);
         allowed.add("le");
         for (const label of extractLabelsFromExpr(a.expr, name)) {
           expect(allowed.has(label), `${a.name} label ${label} not allowed for ${name}`).toBe(true);
@@ -142,18 +142,18 @@ describe("Alerting config (Phase 5.2.4)", () => {
     for (const name of guarded) {
       const a = alerts.find((x) => x.name === name);
       expect(a, name).toBeTruthy();
-      expect(a.expr).toContain("sum(rate(");
-      expect(a.expr).toMatch(/>\s*0\.(1|05)/);
+      expect(a?.expr).toContain("sum(rate(");
+      expect(a?.expr).toMatch(/>\s*0\.(1|05)/);
     }
   });
 
   it("worker failure/heartbeat alerts use expected label values", () => {
     const failed = alerts.find((a) => a.name === "CpmisWorkerRepeatedJobFailuresWarning");
-    expect(failed.expr).toContain('outcome="failed"');
-    expect(failed.expr).toContain("increase(cpmis_worker_jobs_total");
+    expect(failed?.expr).toContain('outcome="failed"');
+    expect(failed?.expr).toContain("increase(cpmis_worker_jobs_total");
     const hb = alerts.find((a) => a.name === "CpmisWorkerHeartbeatFailuresWarning");
-    expect(hb.expr).toContain('result="failure"');
-    expect(hb.expr).toContain("increase(cpmis_worker_heartbeats_total");
+    expect(hb?.expr).toContain('result="failure"');
+    expect(hb?.expr).toContain("increase(cpmis_worker_heartbeats_total");
   });
 
   it("prometheus config references rules and alertmanager", () => {

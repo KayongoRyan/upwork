@@ -12,7 +12,7 @@ This document describes the Docker container hardening applied to the CPMIS stac
 
 | Service | Image / Dockerfile | Runtime user | Notes |
 |---|---|---|---|
-| frontend | `Dockerfile` | `nextjs` (non-root, final `USER`) | Custom Next.js multi-portal server (`server.js`). |
+| frontend | `Dockerfile` | `nextjs` (non-root, final `USER`) | Standard Next.js server (`npm run start`) on a single origin; `proxy.ts` routes portals by pathname. |
 | api | `backend/Dockerfile` | `appuser` (non-root, final `USER`) | Express API + shared lib via `tsx`. |
 | internal | `backend/internal_service/Dockerfile` | `app` (non-root, final `USER`) | FastAPI internal service. |
 | worker | `backend/internal_service/Dockerfile` | `app` (non-root, final `USER`) | Same image as internal; worker command override. |

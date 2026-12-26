@@ -59,7 +59,7 @@ The app enforces its own 10-minute challenge expiry and 60-second resend throttl
 
 ## Run with Docker (Compose)
 
-This runs the full local stack as containers (no app redesign): `frontend` (Next.js custom 5-port server), `api` (Express), `internal` (FastAPI), `worker` (Python worker, same image as `internal`), `mongo` (single-node replica set), `prometheus` (metrics scraper, localhost UI only), `grafana` (provisioned dashboards, localhost UI only), and `alertmanager` (Prometheus alert routing/notifications, localhost UI only).
+This runs the full local stack as containers (no app redesign): `frontend` (standard Next.js server on one origin), `api` (Express), `internal` (FastAPI), `worker` (Python worker, same image as `internal`), `mongo` (single-node replica set), `prometheus` (metrics scraper, localhost UI only), `grafana` (provisioned dashboards, localhost UI only), and `alertmanager` (Prometheus alert routing/notifications, localhost UI only).
 
 ### Prerequisites
 - Docker Desktop / Docker Engine with Docker Compose v2 (`docker compose`)
@@ -132,11 +132,12 @@ docker compose --env-file .env.docker restart worker
 ```
 
 ### Access the portals (local)
+All portals share one Next.js origin and are routed by pathname:
 - Administrator: http://localhost:3000/admin
-- Project manager: http://localhost:3001/pm
-- Site engineer: http://localhost:3002/se
-- Quantity surveyor: http://localhost:3003/qs
-- Vertexa Group: http://localhost:3030
+- Project manager: http://localhost:3000/pm
+- Site engineer: http://localhost:3000/se
+- Quantity surveyor: http://localhost:3000/qs
+- Vertexa Group: http://localhost:3000/vertexa
 
 The frontend BFF reaches Express via `CPMIS_API_URL=http://api:4000` on the Docker network. The Express API is published to localhost only for debugging (`127.0.0.1:4000`), MongoDB is bound to localhost only (`127.0.0.1:27017`), and the Python FastAPI internal service is not published to the host.
 
@@ -280,12 +281,12 @@ Admin API routes (inquiry ops and notifications) require a shared key: set `VERT
 The same API URL drives the CPMIS inbox read-through. `GET /api/vertexa/notifications` maps MongoDB notices to CPMIS `AppNotification` records and is loaded in the root layout, so the administrator and project-manager inboxes render public-site inquiries on the first response. The provider then polls that route every 10 seconds for new notices. `PATCH /api/vertexa/notifications` writes mark-read changes back to `PATCH /api/v1/notifications/:id/read`. Public inquiries are routed to an active project manager resolved from the live CPMIS roster (never a hardcoded preview id); if none exists, only the administrator notice is created and the lead is left for triage. Mongo notices are merged ahead of the demo notices and labelled **Vertexa site**; the administrator inbox has a matching portal filter. If the API is unavailable, the demo workspace still renders its own notices.
 
 - Administrator: http://localhost:3000/admin
-- Project manager: http://localhost:3001/pm
-- Site engineer: http://localhost:3002/se
-- Quantity surveyor: http://localhost:3003/qs
-- Vertexa Group: http://localhost:3030
+- Project manager: http://localhost:3000/pm
+- Site engineer: http://localhost:3000/se
+- Quantity surveyor: http://localhost:3000/qs
+- Vertexa Group: http://localhost:3000/vertexa
 
-Each portal starts at its preferred port and steps up by 10 if that port is taken. The URL it actually bound is printed at startup. Links between portals follow those ports.
+All portals share one origin; `proxy.ts` resolves the active portal from the pathname.
 
 ## Administrator
 
