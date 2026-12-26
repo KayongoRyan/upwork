@@ -1,0 +1,12 @@
+[Unit]
+Description=CPMIS MongoDB hardened backup
+Wants=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/cpmis
+ExecStart=/usr/bin/node backend/scripts/mongo-prod-backup.mjs --out /srv/cpmis/backups/cpmis --retain-days 30 --retain-count 60
+# Optional: configure alerting on failure via your monitoring system (e.g. systemd OnFailure=)
+Nice=10
+IOSchedulingClass=best-effort

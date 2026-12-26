@@ -33,8 +33,12 @@ const requiredFiles = [
   "docker/mongo/healthcheck.sh",
   "docker/mongo/generate-secrets.sh",
   "docker/mongo/prod-env.mjs",
+  "docker/mongo/mongo-backup.service",
+  "docker/mongo/mongo-backup.timer",
   "backend/scripts/mongo-prod-backup.mjs",
+  "scripts/mongo-failover-status.mjs",
   "docs/mongodb-production.md",
+  "docs/mongodb-production-runbook.md",
   "docs/backup-recovery.md",
 ];
 for (const f of requiredFiles) exists(f) ? ok(`present: ${f}`) : bad(`missing: ${f}`);

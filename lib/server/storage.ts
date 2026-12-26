@@ -21,9 +21,22 @@ export interface PutObjectInput {
   fileName: string;
 }
 
+function assertLocalStorageDeploymentSafe(): void {
+  // Deployment decision (Finding 4): local filesystem storage is only durable on a
+  // persistent backend volume (VPS/Docker). Vercel function filesystems are ephemeral.
+  if (process.env.VERCEL && process.env.CPMIS_ALLOW_VERCEL_LOCAL_STORAGE !== "true") {
+    throw new Error(
+      "Local file storage is not durable on Vercel. Keep uploads on the backend VPS persistent volume (STORAGE_DRIVER=local there) and proxy via the BFF, or implement object storage before using Vercel for file uploads.",
+    );
+  }
+}
+
 function storageDriver(): StorageDriver {
   const value = (process.env.STORAGE_DRIVER ?? "local").trim().toLowerCase();
-  if (value === "local") return "local";
+  if (value === "local") {
+    assertLocalStorageDeploymentSafe();
+    return "local";
+  }
   throw new Error(`Unsupported STORAGE_DRIVER: ${value}`);
 }
 
@@ -96,6 +109,15 @@ export async function getObject(key: string): Promise<{ body: Buffer; size: numb
   const driver = storageDriver();
   if (driver === "local") return getLocal(key);
   throw new Error(`Unsupported storage driver: ${driver}`);
+}
+
+export function describeStorageDeployment(): { driver: StorageDriver; durableOnVercel: boolean; location: string } {
+  const driver = storageDriver();
+  return {
+    driver,
+    durableOnVercel: false,
+    location: "backend persistent volume (VPS/Docker uploads_data) with off-server backups",
+  };
 }
 
 export async function getObjectStat(key: string): Promise<{ size: number } | null> {

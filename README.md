@@ -318,7 +318,7 @@ Bill of quantities, measured expenditure, and the financial statement for KGL-CG
 Operational backup/restore procedures are documented in [`docs/backup-recovery.md`](docs/backup-recovery.md).
 
 - MongoDB: back up all CPMIS databases (`MONGODB_DB_ADMIN`, `MONGODB_DB_PM`, `MONGODB_DB_SE`, `MONGODB_DB_QS`), the legacy Express DB (`MONGODB_DB`), and the internal service DB (`INTERNAL_SERVICE_MONGODB_DB`).
-- Object storage: back up `STORAGE_LOCAL_DIR` (default `data/uploads`) together with MongoDB backups.
+- Object storage (Finding 4, deployment decision): **Option 1 (current controlled deployment)** — keep uploads on the backend VPS using a persistent Docker volume (`uploads_data` / `STORAGE_LOCAL_DIR`), proxied through the BFF. Do **not** treat Vercel serverless filesystem as durable document storage. Back up `STORAGE_LOCAL_DIR` together with MongoDB backups and keep off-server encrypted copies. Move to S3-compatible object storage before horizontal scaling / multi-instance upload writes.
 - Scripts (local/dev stack with published MongoDB port):
 
 ```bash
