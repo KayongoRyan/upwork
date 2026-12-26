@@ -27,7 +27,7 @@ cd backend
 .\.venv\Scripts\python.exe -m internal_service.worker
 ```
 
-Handlers live in `backend/internal_service/processing/`. Each module exports `JOB_TYPES` and `async def handle(job, ctx) -> dict`. Unknown job types fail as non-retryable `unknown-job-type`.
+Handlers live in `backend/internal_service/processing/`. Each module exports `JOB_TYPES` and `async def handle(job, ctx) -> dict`. The worker loads built-in handlers at startup; unknown job types fail as non-retryable `unsupported-job-type`.
 
 Built-in handlers:
 - `internal.echo` - echoes payload (diagnostic)
