@@ -10,6 +10,10 @@ function read(p: string) {
   return fs.readFileSync(path.join(root, p), "utf8");
 }
 
+function exists(p: string) {
+  return fs.existsSync(path.join(root, p));
+}
+
 function dockerComposeProdConfig(): any {
   const tempEnvPath = path.join(os.tmpdir(), `cpmis-compose-env-${process.pid}-${Date.now()}.env`);
   const tempProdEnvPath = path.join(os.tmpdir(), `cpmis-compose-mongo-prod-${process.pid}-${Date.now()}.env`);
@@ -149,6 +153,10 @@ describe("MongoDB production hardening (Finding 3)", () => {
     expect(envExample).toMatch(/docker-compose\.mongo-prod\.yml/);
     expect(envExample).toMatch(/docker-compose\.mongo-replica\.yml/);
     expect(envExample).toMatch(/prod-env\.mjs/);
+
+    expect(exists("docker-compose.mongo-member.yml")).toBe(true);
+    expect(exists("docker-compose.mongo-rs-init.yml")).toBe(true);
+    expect(read("scripts/check-mongo-production-readiness.mjs")).toMatch(/PROD_MONGODB_URI/);
   });
 
   it("effective prod overlay config removes mongo host port and injects TLS CA + app URI", () => {

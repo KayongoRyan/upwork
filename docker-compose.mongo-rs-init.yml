@@ -1,0 +1,52 @@
+# One-shot replica-set init/bootstrap for multi-host deployment.
+# Run ONCE on machine 1 after all 3 mongo members are reachable on the private network.
+# Requires MONGO_REPLICA_HOSTS to list all 3 real hostnames/IPs (client-visible).
+
+services:
+  mongo-init:
+    image: mongo:8.0
+    container_name: cpmis-mongo-init
+    user: "0:0"
+    network_mode: "service:mongo"
+    entrypoint: ["sh", "/docker/mongo/init-secure-replica.sh"]
+    environment:
+      MONGO_REPLICA_SET: ${MONGO_REPLICA_SET:-cpmis-rs}
+      MONGO_REPLICA_HOSTS: ${MONGO_REPLICA_HOSTS:?Set MONGO_REPLICA_HOSTS=host1:27017,host2:27017,host3:27017}
+    volumes:
+      - "./docker/mongo/init-secure-replica.sh:/docker/mongo/init-secure-replica.sh:ro"
+      - "./docker/mongo/init-secure-replica.mjs:/docker/mongo/init-secure-replica.mjs:ro"
+    tmpfs:
+      - /tmp:size=64m
+    secrets:
+      - mongo_ca_pem
+      - mongo_admin_password
+      - mongo_app_password
+      - mongo_backup_password
+      - mongo_monitor_password
+    depends_on:
+      mongo:
+        condition: service_started
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+        compress: "true"
+
+secrets:
+  mongo_ca_pem:
+    file: ./secrets/mongo_ca_pem
+  mongo_admin_password:
+    file: ./secrets/mongo_admin_password
+  mongo_app_password:
+    file: ./secrets/mongo_app_password
+  mongo_backup_password:
+    file: ./secrets/mongo_backup_password
+  mongo_monitor_password:
+    file: ./secrets/mongo_monitor_password

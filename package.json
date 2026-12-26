@@ -17,6 +17,7 @@
         "restore:mongo": "node backend/scripts/restore-mongo.mjs",
         "backup:mongo:prod": "node backend/scripts/mongo-prod-backup.mjs",
         "restore:mongo:prod": "node backend/scripts/mongo-prod-backup.mjs --restore",
+        "check:mongo:prod": "node scripts/check-mongo-production-readiness.mjs",
         "mongo:rs": "node backend/scripts/mongo-replicaset.mjs",
         "test:integration:rs": "node backend/scripts/run-integration-rs.mjs",
         "validate:prometheus": "node scripts/validate-prometheus.mjs",

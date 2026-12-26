@@ -162,9 +162,13 @@ retention, copies encrypted backups offsite, and alerts on non-zero exit or miss
 
 ## 3-member replica set deployment (production)
 
+Use `docker-compose.mongo-member.yml` + `docker-compose.mongo-rs-init.yml` for **one member per
+machine** (real HA). Use `docker-compose.mongo-replica.yml` only for single-host functional
+validation (not host-failure HA).
+
 1. Provision **three separate machines/failure domains** on a private network; allow MongoDB
    traffic only between them and the application network (firewall/security groups). **Never
-   expose 27017 publicly.**
+   expose 27017 publicly.** Bind MongoDB to a private interface only (`MONGO_BIND_IP`).
 2. Issue CA-signed server certificates with SANs for every replica-set hostname (`mongo1/2/3` or
    real DNS names) and distribute the same `mongo_keyfile`, CA, and password secrets to all
    members (secret manager/KMS preferred).

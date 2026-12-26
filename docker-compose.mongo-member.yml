@@ -1,0 +1,68 @@
+# Single MongoDB replica-set MEMBER for multi-host production deployment.
+# Deploy one copy on EACH of the 3 separate machines/failure domains.
+#
+# Prereqs on every machine:
+# - same secrets/ (keyfile, CA, server PEM with SANs for all member hostnames, passwords)
+# - same .env.docker + .env.docker.mongo-prod (PROD_MONGODB_URI lists all 3 members)
+# - private network/firewall allows 27017 only between DB members + app hosts
+#
+# Example (machine 1 / primary candidate during init):
+#   docker compose -f docker-compose.mongo-member.yml --env-file .env.docker --env-file .env.docker.mongo-prod up -d
+# Then run init ONCE (only on machine 1, after all 3 members are reachable):
+#   docker compose -f docker-compose.mongo-member.yml -f docker-compose.mongo-rs-init.yml --env-file .env.docker --env-file .env.docker.mongo-prod up mongo-init
+
+services:
+  mongo:
+    image: mongo:8.0
+    container_name: cpmis-mongo
+    command: ["sh", "/docker/mongo/mongod-secure.sh"]
+    environment:
+      MONGO_REPLICA_SET: ${MONGO_REPLICA_SET:-cpmis-rs}
+    ports:
+      # Bind to a private interface/IP only. NEVER use 0.0.0.0 on a public host.
+      - "${MONGO_BIND_IP:-127.0.0.1}:27017:27017"
+    volumes:
+      - "mongo_data:/data/db"
+      - "mongo_config:/data/configdb"
+      - "./docker/mongo/mongod-secure.sh:/docker/mongo/mongod-secure.sh:ro"
+      - "./docker/mongo/healthcheck.sh:/docker/mongo/healthcheck.sh:ro"
+    tmpfs:
+      - /tmp:size=64m
+    secrets:
+      - mongo_keyfile
+      - mongo_server_pem
+      - mongo_ca_pem
+      - mongo_monitor_password
+    healthcheck:
+      test: ["CMD", "sh", "/docker/mongo/healthcheck.sh"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 30s
+    restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+        compress: "true"
+
+volumes:
+  mongo_data:
+  mongo_config:
+
+secrets:
+  mongo_keyfile:
+    file: ./secrets/mongo_keyfile
+  mongo_server_pem:
+    file: ./secrets/mongo_server_pem
+  mongo_ca_pem:
+    file: ./secrets/mongo_ca_pem
+  mongo_admin_password:
+    file: ./secrets/mongo_admin_password
+  mongo_app_password:
+    file: ./secrets/mongo_app_password
+  mongo_backup_password:
+    file: ./secrets/mongo_backup_password
+  mongo_monitor_password:
+    file: ./secrets/mongo_monitor_password
