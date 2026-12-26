@@ -38,6 +38,16 @@ const apiKey = process.env.VERTEXA_API_KEY?.trim() || process.env.API_KEY?.trim(
 const internalServiceKeyEnv = process.env.INTERNAL_SERVICE_KEY?.trim() || "";
 const internalServiceKey = internalServiceKeyEnv || (isProduction ? "" : "dev-internal-service-key");
 
+const mongoUriEnv = process.env.MONGODB_URI?.trim() || "";
+
+function smtpConfiguredFromEnv() {
+  const host = process.env.SMTP_HOST?.trim() || "";
+  const user = process.env.SMTP_USER?.trim() || "";
+  const pass = process.env.SMTP_PASS?.trim() || "";
+  const from = (process.env.SMTP_FROM?.trim() || user).trim();
+  return Boolean(host && user && pass && from);
+}
+
 export const config = {
   nodeEnv,
   isProduction,
@@ -45,7 +55,7 @@ export const config = {
   trustProxy: parseBool(process.env.TRUST_PROXY, isProduction),
   apiVersion: "v1",
   apiBasePath: "/api/v1",
-  mongoUri: process.env.MONGODB_URI?.trim() || "mongodb://127.0.0.1:27017",
+  mongoUri: mongoUriEnv || "mongodb://127.0.0.1:27017",
   mongoDb: process.env.MONGODB_DB?.trim() || "vertexa_cpmis",
   corsOrigins,
   /** Shared secret for admin routes. BFF sends it as X-API-Key or Bearer token. */
@@ -63,6 +73,10 @@ export const config = {
     key: process.env.SUPABASE_ANON_KEY?.trim() || process.env.SUPABASE_PUBLISHABLE_KEY?.trim() || "",
     timeoutMs: parseNumber(process.env.SUPABASE_EMAIL_OTP_TIMEOUT_MS, 10_000),
   },
+  /** SMTP email OTP delivery (preferred when configured). */
+  smtp: {
+    configured: smtpConfiguredFromEnv(),
+  },
   /** Public inquiry creation (POST /api/v1/inquiries). */
   inquiryRateLimit: {
     windowMs: parseNumber(process.env.INQUIRY_RATE_LIMIT_WINDOW_MS, 10 * 60 * 1000),
@@ -70,17 +84,38 @@ export const config = {
   },
 };
 
+function otpProviderProblems() {
+  const requested = (process.env.OTP_EMAIL_PROVIDER ?? "").trim().toLowerCase();
+  const supabaseConfigured = Boolean(config.supabase.url && config.supabase.key);
+  const smtpConfigured = config.smtp.configured;
+  if (requested === "demo") return ["OTP_EMAIL_PROVIDER=demo is not allowed in production"];
+  if (requested === "smtp") {
+    return smtpConfigured ? [] : ["SMTP_HOST, SMTP_USER, SMTP_PASS, and SMTP_FROM (required when OTP_EMAIL_PROVIDER=smtp)"];
+  }
+  if (requested === "supabase") {
+    return supabaseConfigured ? [] : ["SUPABASE_URL and SUPABASE_ANON_KEY (or SUPABASE_PUBLISHABLE_KEY) (required when OTP_EMAIL_PROVIDER=supabase)"];
+  }
+  if (requested && requested !== "auto") {
+    return [`OTP_EMAIL_PROVIDER \"${requested}\" is unsupported (use smtp, supabase, or auto)`];
+  }
+  if (!smtpConfigured && !supabaseConfigured) {
+    return ["OTP provider config: set SMTP_HOST/SMTP_USER/SMTP_PASS/SMTP_FROM or SUPABASE_URL+SUPABASE_ANON_KEY (SUPABASE_PUBLISHABLE_KEY)"];
+  }
+  return [];
+}
+
 export function validateProductionConfig() {
   if (!isProduction) return [];
   const missing = [];
-  if (!config.mongoUri) missing.push("MONGODB_URI");
+  if (!mongoUriEnv) missing.push("MONGODB_URI (explicit production value required)");
+  if (mongoUriEnv && /(^mongodb(\+srv)?:\/\/[^@]*@?localhost\b)|(^mongodb(\+srv)?:\/\/[^@]*@?127\.0\.0\.1\b)/i.test(mongoUriEnv)) {
+    missing.push("MONGODB_URI must not use localhost/127.0.0.1 in production");
+  }
   if (!config.apiKey) missing.push("VERTEXA_API_KEY or API_KEY");
   if (config.corsOrigins.length === 0) missing.push("CORS_ORIGINS");
   if (config.corsOrigins.some((o) => /localhost|127\.0\.0\.1/i.test(o))) missing.push("CORS_ORIGINS (must not include localhost in production)");
   if (parseBool(process.env.OTP_DEMO_FALLBACK, false)) missing.push("OTP_DEMO_FALLBACK must be false in production");
-  if (!config.supabase.url || !config.supabase.key) {
-    missing.push("SUPABASE_URL and SUPABASE_ANON_KEY (or SUPABASE_PUBLISHABLE_KEY)");
-  }
+  missing.push(...otpProviderProblems());
   if (!config.internalService.key) missing.push("INTERNAL_SERVICE_KEY");
   return missing;
 }
