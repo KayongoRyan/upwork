@@ -249,13 +249,13 @@ class WorkerRunnerMetricsTests(unittest.IsolatedAsyncioTestCase):
             {"ok": True, "status": "dead_letter", "job": {"jobId": "job_unsupported", "status": "dead_letter"}},
         ])
 
-        async def ok_handler(_ctx):
+        async def ok_handler(_job, _ctx):
             return {"ok": True}
 
-        async def retry_handler(_ctx):
+        async def retry_handler(_job, _ctx):
             raise RuntimeError("transient")
 
-        async def fail_handler(_ctx):
+        async def fail_handler(_job, _ctx):
             from internal_service.processing.errors import NonRetryableJobError
 
             raise NonRetryableJobError("bad input", code="bad-input")

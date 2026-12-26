@@ -744,7 +744,7 @@ class WorkerHeartbeatHealthcheckTests(unittest.TestCase):
             )
             runner.registry = mock.Mock()
 
-            async def handler(_ctx):
+            async def handler(_job, _ctx):
                 await asyncio.sleep(1.2)
                 return {"done": True}
 
@@ -788,7 +788,7 @@ class WorkerHeartbeatHealthcheckTests(unittest.TestCase):
             )
             runner.registry = mock.Mock()
 
-            async def handler(_ctx):
+            async def handler(_job, _ctx):
                 await asyncio.sleep(1.2)
                 return {"done": True}
 

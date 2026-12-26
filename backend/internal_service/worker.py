@@ -60,7 +60,7 @@ class WorkerRunner:
         self.db_manager = db_manager or MongoManager()
         self.jobs = job_store
         self.coordinator = coordinator
-        self.registry = registry or HandlerRegistry()
+        self.registry = registry if registry is not None else HandlerRegistry().load_builtin()
         self.worker_id = worker_id or _env("INTERNAL_WORKER_ID", f"wrk_{socket.gethostname().replace('.', '_')}_{os.getpid()}")
         self.worker_name = worker_name or _env("INTERNAL_WORKER_NAME", self.worker_id)
         self.job_types = [t.strip() for t in (job_types or [s.strip() for s in _env("INTERNAL_WORKER_JOB_TYPES", "").split(",") if s.strip()])]
@@ -232,7 +232,7 @@ class WorkerRunner:
 
         hb_task = asyncio.create_task(hb_loop())
         try:
-            result_payload = await handler(WorkerContext(worker_id=self.worker_id, worker_name=self.worker_name, job=job, fencing_token=fencing_token))
+            result_payload = await handler(job, WorkerContext(worker_id=self.worker_id, worker_name=self.worker_name, job=job, fencing_token=fencing_token))
             if not isinstance(result_payload, dict):
                 result_payload = {"value": result_payload}
             stop_hb.set()
