@@ -58,7 +58,19 @@
 | J1-run2 | 2026-12-21T21:17:32.1170625Z | 2026-12-21T21:17:51.7301840Z | 5 | failed=5 | 89-1610 | 60-115 | unsupported-job-type=5 |
 | J1-run3 | 2026-12-21T21:18:07.2604520Z | 2026-12-21T21:18:27.3115541Z | 5 | failed=5 | 123-1757 | 50-133 | unsupported-job-type=5 |
 
-**Measured finding (important):** all `internal.echo` jobs were accepted by the internal service and claimed/executed by the worker, but ended as `failed` with error code `unsupported-job-type` ("No handler registered for job type 'internal.echo'"). Source contains `backend/internal_service/processing/echo.py` registering `internal.echo`, but the running worker image did not register that handler. This is a real observed deployment/image drift signal; it does not prove a source defect.
+**Historical finding (pre-fix, 2026-12-21):** all `internal.echo` jobs were accepted by the internal service and claimed/executed by the worker, but ended as `failed` with error code `unsupported-job-type` ("No handler registered for job type 'internal.echo'"). Formal read-only investigation confirmed a source-level registration wiring defect in `WorkerRunner.__init__` (empty `HandlerRegistry()` without `load_builtin()`), not stale image/import/runtime configuration.
+
+#### J1 post-fix runtime verification (2026-12-26, PR #197)
+
+After merging the minimal fix (`main` commit `88331b2e494b5b07cbeea3985a6cdd8db1489bac`, fix commit `e79d845`), the `internal`/`worker` image was rebuilt and recreated (`--no-deps --force-recreate`), all 6 built-in handlers were verified registered inside `cpmis-worker`, and the same J1 procedure was repeated as 3 independent runs × 5 newly created `internal.echo` jobs. Full unsanitized evidence (job IDs, timings, logs, health/inspect output) is in the local gitignored report `artifacts/resource-baseline/workload/J1-worker-runtime-verification.md`.
+
+| Run | Start UTC | End UTC | Jobs | Final statuses | Queue wait (ms, min-max) | Execution (ms, min-max) | Error code |
+|---|---|---|---:|---|---:|---:|---|
+| J1-run1 (post-fix) | 2026-12-26T13:18:15.0075447Z | 2026-12-26T13:19:00.5262565Z | 5 | succeeded=5 | 467-2040 | 127-739 | none |
+| J1-run2 (post-fix) | 2026-12-26T13:19:28.9177582Z | 2026-12-26T13:20:09.0991567Z | 5 | succeeded=5 | 286-2127 | 140-227 | none |
+| J1-run3 (post-fix) | 2026-12-26T13:20:39.2121914Z | 2026-12-26T13:21:03.4738576Z | 5 | succeeded=5 | 260-1921 | 50-140 | none |
+
+**Post-fix measured result:** 15/15 persisted `succeeded`, `attemptsMade=1` for all 15, 0 `unsupported-job-type` failures, 0 retries/dead-letter jobs, worker healthy with 0 restarts and no OOM.
 
 ### M1 — MongoDB read pressure (representative read-only queries)
 
@@ -118,5 +130,5 @@
 ## Summary judgment
 
 - Real sequential workload evidence exists for frontend public pages, API health/readiness, internal job creation path, worker claim/execute path, MongoDB read/job-store activity, and MongoDB temp-collection write/read/update/aggregate activity (cleaned up).
-- The observed `internal.echo` failure mode is real evidence of runtime/worker-image behavior mismatch and should be investigated before using `internal.echo` as a success-path worker benchmark.
+- The historical `internal.echo` failure mode was a real source-level registration defect; it was fixed in PR #197 and verified at runtime with 15/15 persisted `succeeded` jobs across 3 independent post-fix runs.
 - No peak-concurrency claim is made. No CPU/memory/PID limits were applied by the workload runs.
