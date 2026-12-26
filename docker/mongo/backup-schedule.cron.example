@@ -1,0 +1,4 @@
+# Example cron entry (Linux host). Install with: crontab -e
+# Runs daily at 02:15, verifies, retains 30 days, logs output.
+# Requires Docker access and repo checkout on the host.
+15 2 * * * cd /srv/cpmis && /usr/bin/node backend/scripts/mongo-prod-backup.mjs --out /srv/cpmis/backups/cpmis --retain-days 30 --retain-count 60 >> /var/log/cpmis-mongo-backup.log 2>&1

@@ -13,16 +13,21 @@ cd "$SECRETS"
 # Replica-set internal authentication key (identical on all members, owner-read only).
 openssl rand -base64 756 > mongo_keyfile
 
-# Private CA + server certificate/key PEM for mongod (CN/SAN must include "mongo" and "localhost").
+# Private CA + server certificate/key PEM for mongod.
+# SANs must include every replica-set hostname clients connect to.
+# Override MONGO_CERT_SANS for real deployments (comma-separated DNS/IP values,
+# e.g. "DNS:mongo1,DNS:mongo2,DNS:mongo3,DNS:db.internal,IP:10.0.0.5").
+MONGO_CERT_SANS=${MONGO_CERT_SANS:-DNS:mongo,DNS:mongo1,DNS:mongo2,DNS:mongo3,DNS:localhost,IP:127.0.0.1}
+
 openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
   -keyout ca.key -out mongo_ca_pem -subj "/CN=CPMIS MongoDB CA"
 
-cat > mongo-san.cnf <<'EOF'
+cat > mongo-san.cnf <<EOF
 [req]
 distinguished_name = dn
 [dn]
 [ext]
-subjectAltName = DNS:mongo,DNS:localhost,IP:127.0.0.1
+subjectAltName = ${MONGO_CERT_SANS}
 EOF
 
 openssl req -newkey rsa:2048 -nodes -keyout mongo.key -out mongo.csr -subj "/CN=mongo"

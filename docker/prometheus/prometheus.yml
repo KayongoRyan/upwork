@@ -74,3 +74,12 @@ scrape_configs:
       - targets: ["docker-stats-exporter:9487"]
         labels:
           service: docker-stats-exporter
+
+  - job_name: cpmis-mongo
+    metrics_path: /metrics
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ["mongo-exporter:9216"]
+        labels:
+          service: mongo

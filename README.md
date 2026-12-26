@@ -338,6 +338,6 @@ npm run restore:mongo -- --from backups/mongo/<timestamp> --dry-run
 npm run restore:mongo -- --from backups/mongo/<timestamp> --drop --confirm RESTORE
 ```
 
-For the hardened production overlay (`docker-compose.mongo-prod.yml`, no published 27017 port, auth/TLS/keyFile), use the network-scoped scripts: `npm run backup:mongo:prod -- --out backups/cpmis` and `npm run restore:mongo:prod -- --from backups/cpmis/<timestamp> --drop --confirm RESTORE`. See [`docs/mongodb-production.md`](docs/mongodb-production.md).
+For hardened MongoDB deployments (`docker-compose.mongo-prod.yml` single-node risk-accepted, or `docker-compose.mongo-replica.yml` 3-member HA topology), use the network-scoped scripts: `npm run backup:mongo:prod -- --out backups/cpmis` and `npm run restore:mongo:prod -- --from backups/cpmis/<timestamp> --drop --confirm RESTORE`. See [`docs/mongodb-production.md`](docs/mongodb-production.md).
 
 Restore refuses to run (including `--dry-run`) unless the backup passes verification: a valid and consistent manifest/completion marker, all dump directories, recorded uploads, matching SHA-256 checksums, and complete checksum coverage of every backup file. Always verify restores with `/api/v1/health`, auth smoke tests, and document download checks before reopening traffic.

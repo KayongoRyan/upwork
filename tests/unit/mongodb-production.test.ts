@@ -132,12 +132,14 @@ describe("MongoDB production hardening (Finding 3)", () => {
     expect(backup).toMatch(/cpmis_backup/);
 
     const doc = read("docs/mongodb-production.md");
-    expect(doc).toMatch(/temporary availability compromise/i);
-    expect(doc).toMatch(/three-member replica set/i);
+    expect(doc).toMatch(/not fully production-ready for availability/i);
+    expect(doc).toMatch(/3-member replica set/i);
     expect(doc).toMatch(/Never publish 27017/i);
     expect(doc).toMatch(/least-privilege/i);
     expect(doc).toMatch(/backup:mongo:prod/);
     expect(doc).toMatch(/restore:mongo:prod/);
+    expect(doc).toMatch(/docker-compose\.mongo-replica\.yml/);
+    expect(doc).toMatch(/cpmis-mongo-alerts\.yml/);
 
     const recovery = read("docs/backup-recovery.md");
     expect(recovery).toMatch(/mongo-prod-backup\.mjs/);
@@ -145,6 +147,7 @@ describe("MongoDB production hardening (Finding 3)", () => {
 
     const envExample = read(".env.docker.example");
     expect(envExample).toMatch(/docker-compose\.mongo-prod\.yml/);
+    expect(envExample).toMatch(/docker-compose\.mongo-replica\.yml/);
     expect(envExample).toMatch(/prod-env\.mjs/);
   });
 

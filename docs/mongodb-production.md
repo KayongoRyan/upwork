@@ -17,23 +17,22 @@ no auth/TLS). Never use the base stack as a production database.
 | Replica-set member authentication | `--keyFile` shared identically by all members (staged as `0400` in a `mongodb`-owned tmpfs path by `docker/mongo/mongod-secure.sh`, then privileges dropped to uid 999). |
 | Automated backups + tested restore | `backend/scripts/mongo-prod-backup.mjs` (`npm run backup:mongo:prod` / `restore:mongo:prod`), `verify-backup.mjs`, and offsite/encrypted storage. |
 
-## Risk acceptance: single-node is a temporary availability compromise
+## Production topology (required for HA)
 
-The default hardened overlay runs **one `mongod`** in a single-member `cpmis-rs` replica set.
-This satisfies transactions and the security controls above, but it is **not highly available**:
+**Production HA target:** a **3-member replica set on separate machines / failure domains** with
+auth, TLS, keyFile, private networking, automated backups, and monitoring.
 
-- Loss of the host, Docker volume, or `mongod` process causes a full database outage until the
-  host/volume is recovered or a tested restore is performed.
-- There is no automatic failover and no redundant copy of data.
-- RPO is limited to the last verified backup (plus oplog/PITR if separately configured); RTO
-  depends on restore time and host replacement.
-- Accept this only for an initial controlled deployment with documented owner sign-off, verified
-  backups, and a tested recovery procedure. Upgrade to a 3-member replica set on separate
-  machines when availability requirements justify it (see below).
+This repo provides two hardened overlays:
 
-MongoDB's production guidance is a **three-member replica set on separate physical/virtual
-machines** with access control, TLS, and network restrictions. This overlay provides the
-configuration hooks (`MONGO_REPLICA_HOSTS`) but does not provision multiple machines.
+| Overlay | Use | HA? |
+| --- | --- | --- |
+| `docker-compose.mongo-replica.yml` | 3-member `cpmis-rs` (`mongo1`,`mongo2`,`mongo3`) with auth/TLS/keyFile, no public ports. **Use for production topology.** | Yes **only when members run on separate machines/failure domains**. If all 3 run on one Docker host it protects against process/container failure but **not host failure**. |
+| `docker-compose.mongo-prod.yml` | Single-node `mongo` hardened baseline. | **No.** Temporary controlled deployment only with explicit risk acceptance. |
+
+The single-node overlay is **not fully production-ready for availability**: host/volume/process loss
+causes outage until recovery/restore, no automatic failover, and RPO/RTO depend on backups and
+host replacement. Use it only for an initial controlled deployment with documented owner sign-off,
+verified backups, and tested recovery. Migrate to the 3-member topology for real production.
 
 ## Secrets, certificates, and application URIs
 
@@ -49,8 +48,9 @@ node docker/mongo/prod-env.mjs
 This creates gitignored files in `secrets/`:
 
 - `mongo_keyfile` — shared replica-set internal auth key (756 base64 bytes, `0400`).
-- `mongo_ca_pem`, `mongo_server_pem`, `ca.key` — local CA + server cert/key with SAN
-  `DNS:mongo,DNS:localhost,IP:127.0.0.1`.
+- `mongo_ca_pem`, `mongo_server_pem`, `ca.key` — local CA + server cert/key. Default SANs:
+  `DNS:mongo,DNS:mongo1,DNS:mongo2,DNS:mongo3,DNS:localhost,IP:127.0.0.1` (override with
+  `MONGO_CERT_SANS` for real hostnames).
 - `mongo_admin_password`, `mongo_app_password`, `mongo_backup_password`,
   `mongo_monitor_password` — random SCRAM passwords.
 
@@ -160,28 +160,55 @@ cron / Windows Task Scheduler job that runs the backup command, verifies the art
 retention, copies encrypted backups offsite, and alerts on non-zero exit or missing
 `BACKUP_COMPLETE.json`. See `docs/backup-recovery.md`.
 
-## Upgrading to a 3-member replica set
+## 3-member replica set deployment (production)
 
-1. Provision three separate machines on a private network; allow MongoDB traffic only between
-   them and the application network (firewall/security groups). Never expose 27017 publicly.
-2. Issue server certificates from your CA with SANs for all three replica-set hostnames and
-   distribute the same `mongo_keyfile`, `mongo_ca_pem`, and password secrets to all members
-   (secret manager preferred over shared files).
-3. Set `MONGO_REPLICA_HOSTS=host1:27017,host2:27017,host3:27017` (as seen by clients) and
-   configure each member to initiate/join `cpmis-rs` with those exact hostnames. Update
-   `prod-env.mjs` with the same host list so `PROD_MONGODB_URI` includes all three hosts.
-4. Confirm `rs.status()` shows three voting members (1 PRIMARY, 2 SECONDARY) and test
-   failover by stopping the primary member; verify the application reconnects.
-5. Use majority read/write concerns (`majority`) for production data and configure backups
-   against a secondary or oplog/PITR pipeline.
+1. Provision **three separate machines/failure domains** on a private network; allow MongoDB
+   traffic only between them and the application network (firewall/security groups). **Never
+   expose 27017 publicly.**
+2. Issue CA-signed server certificates with SANs for every replica-set hostname (`mongo1/2/3` or
+   real DNS names) and distribute the same `mongo_keyfile`, CA, and password secrets to all
+   members (secret manager/KMS preferred).
+3. Set `MONGO_REPLICA_HOSTS=host1:27017,host2:27017,host3:27017` (client-visible names) and
+   generate the app URI:
+   ```powershell
+   $env:MONGO_REPLICA_HOSTS="host1,host2,host3"
+   node docker/mongo/prod-env.mjs
+   ```
+4. Deploy with:
+   ```powershell
+   docker compose -f docker-compose.yml -f docker-compose.mongo-replica.yml \
+     --env-file .env.docker --env-file .env.docker.mongo-prod up -d
+   ```
+   (For separate machines, deploy one member per machine using the same overlay/config and real
+   DNS/host networking; keep the same RS name/keyfile/certs and member hostnames.)
+5. Verify: `rs.status()` shows 3 healthy members (1 PRIMARY, 2 SECONDARY); run an application
+   write/read smoke test; test failover by stopping the primary and confirming election +
+   reconnect.
+6. Use majority write/read concern for critical paths where appropriate and configure backups
+   (prefer secondary/oplog/PITR-capable managed workflow).
+
+## Monitoring and alerting
+
+- Prometheus rules: `docker/prometheus/rules/cpmis-mongo-alerts.yml` (exporter down, `mongodb_up`, RS member health).
+- Optional exporter overlay: `docker-compose.mongo-monitoring.yml` (Percona `mongodb_exporter`, TLS/auth via `PROD_MONGODB_URI`; bind localhost only). Validate exporter flags/image in your environment before relying on alerts.
+- Also monitor host disk, Docker volume usage, backup job exit code / `backup-last-result.json` freshness, and `BACKUP_COMPLETE.json` presence.
+
+## Automated backups (required)
+
+Use `node backend/scripts/mongo-prod-backup.mjs --out <dir> --retain-days 30 --retain-count 60`.
+Schedule with host cron/Task Scheduler (examples: `docker/mongo/backup-schedule.cron.example`,
+`docker/mongo/backup-schedule.windows-task.example.ps1`). Copy encrypted backups offsite and
+alert on failures/missing recent `BACKUP_COMPLETE.json`. Run restore drills regularly
+(`docs/backup-recovery.md`).
 
 ## Production readiness checklist
 
+- [ ] 3-member replica set deployed on separate machines/failure domains (`docker-compose.mongo-replica.yml` topology), or single-node risk acceptance explicitly signed.
 - [ ] Private network only; no public/host 27017 binding.
 - [ ] Secrets from KMS/secret manager; CA-issued TLS certs with correct SANs; rotation plan.
 - [ ] `--auth`, `--keyFile`, `--tlsMode requireTLS` active; least-privilege users verified.
-- [ ] Risk acceptance signed off for single-node availability (or 3-member HA deployed).
 - [ ] Scheduled automated backups, offsite encrypted copy, and periodic tested restore drills.
-- [ ] Monitoring/alerting on replica-set health, backup failures, and disk usage.
+- [ ] Monitoring/alerting on replica-set/exporter health, backup failures, and disk usage.
 - [ ] Application URI uses `cpmis_app` + TLS + CA; no MongoDB credentials in client bundles.
+- [ ] Failover drill passed (primary step-down/stop) for 3-member deployment.
 - [ ] Workload/concurrency evidence collected before declaring final CPU/memory/PID limits.

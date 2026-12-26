@@ -1,0 +1,214 @@
+# 3-member MongoDB replica set overlay (production topology baseline).
+# Use with docker-compose.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.mongo-replica.yml \
+#     --env-file .env.docker --env-file .env.docker.mongo-prod up -d
+#
+# This provides a real 3-member replica set (mongo1/mongo2/mongo3) with auth, TLS,
+# and keyFile. For TRUE production HA, run each member on a SEPARATE machine/network
+# failure domain with the same secrets/certs and set MONGO_REPLICA_HOSTS to real
+# hostnames (see docs/mongodb-production.md). Running all 3 on one Docker host gives
+# replica-set redundancy only against container/process failure, NOT host failure.
+
+services:
+  # Disable the single-node service from base compose when using this overlay.
+  mongo:
+    profiles: ["single-node-disabled"]
+
+  mongo1:
+    image: mongo:8.0
+    container_name: cpmis-mongo1
+    command: ["sh", "/docker/mongo/mongod-secure.sh"]
+    environment:
+      MONGO_REPLICA_SET: cpmis-rs
+    volumes:
+      - "mongo1_data:/data/db"
+      - "mongo1_config:/data/configdb"
+      - "./docker/mongo/mongod-secure.sh:/docker/mongo/mongod-secure.sh:ro"
+      - "./docker/mongo/healthcheck.sh:/docker/mongo/healthcheck.sh:ro"
+    tmpfs:
+      - /tmp:size=64m
+    secrets:
+      - mongo_keyfile
+      - mongo_server_pem
+      - mongo_ca_pem
+      - mongo_monitor_password
+    healthcheck:
+      test: ["CMD", "sh", "/docker/mongo/healthcheck.sh"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 30s
+    networks:
+      - backend-net
+    restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+        compress: "true"
+
+  mongo2:
+    image: mongo:8.0
+    container_name: cpmis-mongo2
+    command: ["sh", "/docker/mongo/mongod-secure.sh"]
+    environment:
+      MONGO_REPLICA_SET: cpmis-rs
+    volumes:
+      - "mongo2_data:/data/db"
+      - "mongo2_config:/data/configdb"
+      - "./docker/mongo/mongod-secure.sh:/docker/mongo/mongod-secure.sh:ro"
+      - "./docker/mongo/healthcheck.sh:/docker/mongo/healthcheck.sh:ro"
+    tmpfs:
+      - /tmp:size=64m
+    secrets:
+      - mongo_keyfile
+      - mongo_server_pem
+      - mongo_ca_pem
+      - mongo_monitor_password
+    healthcheck:
+      test: ["CMD", "sh", "/docker/mongo/healthcheck.sh"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 30s
+    networks:
+      - backend-net
+    restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+        compress: "true"
+
+  mongo3:
+    image: mongo:8.0
+    container_name: cpmis-mongo3
+    command: ["sh", "/docker/mongo/mongod-secure.sh"]
+    environment:
+      MONGO_REPLICA_SET: cpmis-rs
+    volumes:
+      - "mongo3_data:/data/db"
+      - "mongo3_config:/data/configdb"
+      - "./docker/mongo/mongod-secure.sh:/docker/mongo/mongod-secure.sh:ro"
+      - "./docker/mongo/healthcheck.sh:/docker/mongo/healthcheck.sh:ro"
+    tmpfs:
+      - /tmp:size=64m
+    secrets:
+      - mongo_keyfile
+      - mongo_server_pem
+      - mongo_ca_pem
+      - mongo_monitor_password
+    healthcheck:
+      test: ["CMD", "sh", "/docker/mongo/healthcheck.sh"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 30s
+    networks:
+      - backend-net
+    restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+        compress: "true"
+
+  mongo-init:
+    container_name: cpmis-mongo-init-ha
+    user: "0:0"
+    network_mode: "service:mongo1"
+    networks: !reset null
+    entrypoint: ["sh", "/docker/mongo/init-secure-replica.sh"]
+    environment: !reset
+      MONGO_REPLICA_SET: cpmis-rs
+      MONGO_REPLICA_HOSTS: ${MONGO_REPLICA_HOSTS:-mongo1:27017,mongo2:27017,mongo3:27017}
+    volumes: !reset
+      - "./docker/mongo/init-secure-replica.sh:/docker/mongo/init-secure-replica.sh:ro"
+      - "./docker/mongo/init-secure-replica.mjs:/docker/mongo/init-secure-replica.mjs:ro"
+    secrets:
+      - mongo_ca_pem
+      - mongo_admin_password
+      - mongo_app_password
+      - mongo_backup_password
+      - mongo_monitor_password
+    depends_on:
+      mongo:
+        condition: service_started
+        required: false
+      mongo1:
+        condition: service_started
+      mongo2:
+        condition: service_started
+      mongo3:
+        condition: service_started
+
+  api:
+    environment:
+      MONGODB_URI: ${PROD_MONGODB_URI:?Run node docker/mongo/prod-env.mjs and pass --env-file .env.docker.mongo-prod}
+    secrets:
+      - mongo_ca_pem
+    depends_on:
+      mongo:
+        condition: service_started
+        required: false
+      mongo1:
+        condition: service_healthy
+      mongo-init:
+        condition: service_completed_successfully
+
+  internal:
+    environment:
+      INTERNAL_SERVICE_MONGODB_URI: ${PROD_INTERNAL_SERVICE_MONGODB_URI:?Run node docker/mongo/prod-env.mjs and pass --env-file .env.docker.mongo-prod}
+      MONGODB_URI: ${PROD_MONGODB_URI:?Run node docker/mongo/prod-env.mjs and pass --env-file .env.docker.mongo-prod}
+    secrets:
+      - mongo_ca_pem
+    depends_on:
+      mongo:
+        condition: service_started
+        required: false
+      mongo1:
+        condition: service_healthy
+      mongo-init:
+        condition: service_completed_successfully
+
+  worker:
+    environment:
+      INTERNAL_SERVICE_MONGODB_URI: ${PROD_INTERNAL_SERVICE_MONGODB_URI:?Run node docker/mongo/prod-env.mjs and pass --env-file .env.docker.mongo-prod}
+      MONGODB_URI: ${PROD_MONGODB_URI:?Run node docker/mongo/prod-env.mjs and pass --env-file .env.docker.mongo-prod}
+    secrets:
+      - mongo_ca_pem
+    depends_on:
+      mongo:
+        condition: service_started
+        required: false
+      mongo1:
+        condition: service_healthy
+      mongo-init:
+        condition: service_completed_successfully
+
+volumes:
+  mongo1_data:
+  mongo1_config:
+  mongo2_data:
+  mongo2_config:
+  mongo3_data:
+  mongo3_config:
+
+secrets:
+  mongo_keyfile:
+    file: ./secrets/mongo_keyfile
+  mongo_server_pem:
+    file: ./secrets/mongo_server_pem
+  mongo_ca_pem:
+    file: ./secrets/mongo_ca_pem
+  mongo_admin_password:
+    file: ./secrets/mongo_admin_password
+  mongo_app_password:
+    file: ./secrets/mongo_app_password
+  mongo_backup_password:
+    file: ./secrets/mongo_backup_password
+  mongo_monitor_password:
+    file: ./secrets/mongo_monitor_password

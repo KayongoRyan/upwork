@@ -1,0 +1,44 @@
+# Optional MongoDB monitoring overlay (use with hardened mongo overlay).
+# Adds percona/mongodb_exporter for Prometheus scraping.
+#
+# Usage (single-node hardened):
+#   docker compose -f docker-compose.yml -f docker-compose.mongo-prod.yml -f docker-compose.mongo-monitoring.yml \
+#     --env-file .env.docker --env-file .env.docker.mongo-prod up -d
+#
+# Requires PROD_MONGODB_URI / PROD_INTERNAL_SERVICE_MONGODB_URI (from docker/mongo/prod-env.mjs).
+
+services:
+  mongo-exporter:
+    image: percona/mongodb_exporter:0.47.1
+    container_name: cpmis-mongo-exporter
+    command:
+      - --mongodb.uri=${PROD_MONGODB_URI:?Run node docker/mongo/prod-env.mjs and pass --env-file .env.docker.mongo-prod}
+      - --collect-all
+      - --compatible-mode
+      - --web.listen-address=:9216
+    secrets:
+      - mongo_ca_pem
+    ports:
+      - "127.0.0.1:9216:9216"
+    networks:
+      - backend-net
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    mem_limit: 128m
+    pids_limit: 64
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+        compress: "true"
+
+secrets:
+  mongo_ca_pem:
+    file: ./secrets/mongo_ca_pem

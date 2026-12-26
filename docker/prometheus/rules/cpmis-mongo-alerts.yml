@@ -1,0 +1,35 @@
+groups:
+  - name: cpmis.mongo
+    rules:
+      - alert: CpmisMongoExporterTargetDown
+        expr: up{job="cpmis-mongo"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          service: mongo
+          category: availability
+        annotations:
+          summary: "MongoDB exporter metrics target is unavailable"
+          description: "Prometheus cannot scrape mongo-exporter (job=cpmis-mongo) for 5 minutes. MongoDB may still be running, but metrics/alerts for it are blind. Check mongo-exporter and MongoDB health."
+
+      - alert: CpmisMongoInstanceDown
+        expr: mongodb_up{job="cpmis-mongo"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: mongo
+          category: availability
+        annotations:
+          summary: "MongoDB instance reported down by exporter"
+          description: "mongodb_up is 0 for 2 minutes. Check MongoDB container/process, TLS/auth config, and replica-set status."
+
+      - alert: CpmisMongoReplicaSetMemberNotPrimaryOrSecondary
+        expr: mongodb_mongod_replset_member_health{job="cpmis-mongo"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          service: mongo
+          category: replication
+        annotations:
+          summary: "MongoDB replica-set member unhealthy"
+          description: "A replica-set member reports unhealthy for 5 minutes. Check rs.status(), member connectivity, and replication lag."
