@@ -77,6 +77,30 @@ node backend/scripts/backup-mongo.mjs --out backups/cpmis --retain-days 30 --ret
 node backend/scripts/backup-mongo.mjs --out backups/cpmis --no-uploads
 ```
 
+### Hardened MongoDB overlay (`docker-compose.mongo-prod.yml`)
+
+When MongoDB runs with the production overlay (auth + TLS, no published host port), use
+`backend/scripts/mongo-prod-backup.mjs` instead of `backup-mongo.mjs`. It runs
+`mongodump`/`mongorestore` in a short-lived `mongo:8.0` container on `backend-net`, using the
+`cpmis_backup` account, `--ssl --sslCAFile /run/secrets/mongo_ca_pem`, and `secrets/` mounted
+read-only. Artifacts use the same `cpmis-backup-v2` layout and are verified with
+`backend/scripts/verify-backup.mjs`.
+
+```powershell
+# Backup (MongoDB + uploads)
+node backend/scripts/mongo-prod-backup.mjs --out backups/cpmis --retain-days 30
+# Verify
+node backend/scripts/verify-backup.mjs --from backups/cpmis/<timestamp>
+# Dry-run restore
+node backend/scripts/mongo-prod-backup.mjs --restore --from backups/cpmis/<timestamp> --dry-run
+# Destructive restore (verification mandatory; explicit confirmation required)
+node backend/scripts/mongo-prod-backup.mjs --restore --from backups/cpmis/<timestamp> --drop --confirm RESTORE
+```
+
+Pass `--project <name>` or `--network <name>` when the Compose project/network differs from
+`cpmis` / `cpmis_backend-net`. See `docs/mongodb-production.md` for secret setup, single-node
+risk acceptance, and the 3-member replica-set upgrade path.
+
 ### Recommended schedule
 
 | Environment | Frequency | Retention | Notes |
@@ -178,12 +202,12 @@ Perform at least quarterly in staging and before production go-live.
 ### Isolated test-environment drill
 
 1. **Prepare isolated environment** (never production): a separate MongoDB instance/replica set and a separate uploads directory/volume.
-2. **Seed/identify source backup**: take a fresh backup from staging (or sanitized prod copy) using `backup-mongo.mjs`.
+2. **Seed/identify source backup**: take a fresh backup from staging (or sanitized prod copy) using `backup-mongo.mjs` (or `mongo-prod-backup.mjs` for the hardened overlay).
 3. **Verify backup**: `node backend/scripts/verify-backup.mjs --from <backup>`.
 4. **Restore into isolated target**:
    - Point `MONGODB_URI` to isolated MongoDB.
    - Point `STORAGE_LOCAL_DIR` to an empty isolated uploads directory.
-   - Run `node backend/scripts/restore-mongo.mjs --from <backup> --drop --confirm RESTORE`.
+   - Run `node backend/scripts/restore-mongo.mjs --from <backup> --drop --confirm RESTORE` (or `node backend/scripts/mongo-prod-backup.mjs --restore --from <backup> --drop --confirm RESTORE --network <isolated-network>` for the hardened overlay).
 5. **Start app against isolated target** (separate ports/env). Do not point to production.
 6. **Run verification checklist** (below) and record results (timestamp, backup ID, operator, pass/fail, RPO/RTO observed).
 7. **Clean up** isolated environment.

@@ -317,9 +317,9 @@ Bill of quantities, measured expenditure, and the financial statement for KGL-CG
 
 Operational backup/restore procedures are documented in [`docs/backup-recovery.md`](docs/backup-recovery.md).
 
-- MongoDB: back up all CPMIS databases (`MONGODB_DB_ADMIN`, `MONGODB_DB_PM`, `MONGODB_DB_SE`, `MONGODB_DB_QS`) and the legacy Express DB (`MONGODB_DB`).
+- MongoDB: back up all CPMIS databases (`MONGODB_DB_ADMIN`, `MONGODB_DB_PM`, `MONGODB_DB_SE`, `MONGODB_DB_QS`), the legacy Express DB (`MONGODB_DB`), and the internal service DB (`INTERNAL_SERVICE_MONGODB_DB`).
 - Object storage: back up `STORAGE_LOCAL_DIR` (default `data/uploads`) together with MongoDB backups.
-- Scripts:
+- Scripts (local/dev stack with published MongoDB port):
 
 ```bash
 # Dry-run backup
@@ -337,5 +337,7 @@ npm run restore:mongo -- --from backups/mongo/<timestamp> --dry-run
 # Destructive restore (requires explicit confirmation)
 npm run restore:mongo -- --from backups/mongo/<timestamp> --drop --confirm RESTORE
 ```
+
+For the hardened production overlay (`docker-compose.mongo-prod.yml`, no published 27017 port, auth/TLS/keyFile), use the network-scoped scripts: `npm run backup:mongo:prod -- --out backups/cpmis` and `npm run restore:mongo:prod -- --from backups/cpmis/<timestamp> --drop --confirm RESTORE`. See [`docs/mongodb-production.md`](docs/mongodb-production.md).
 
 Restore refuses to run (including `--dry-run`) unless the backup passes verification: a valid and consistent manifest/completion marker, all dump directories, recorded uploads, matching SHA-256 checksums, and complete checksum coverage of every backup file. Always verify restores with `/api/v1/health`, auth smoke tests, and document download checks before reopening traffic.
