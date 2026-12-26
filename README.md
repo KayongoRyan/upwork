@@ -288,6 +288,11 @@ The same API URL drives the CPMIS inbox read-through. `GET /api/vertexa/notifica
 
 All portals share one origin; `proxy.ts` resolves the active portal from the pathname.
 
+### Hosting the frontend on Vercel (BFF)
+The Next.js app is Vercel-compatible (no custom server). Host the Express API independently over HTTPS and set `CPMIS_API_URL` and `VERTEXA_API_URL` to that public HTTPS origin in Vercel's environment variables. Production startup fails if the API URL is missing or uses plain HTTP (the local Docker stack sets `CPMIS_ALLOW_INSECURE_API_URL=true` for its private `api:4000` network only).
+
+All authentication and file upload requests stay on the Vercel origin (`/api/**`) and are forwarded server-side by `lib/server/cpmis-api.ts`, which preserves session cookies, `Set-Cookie`, CSRF headers, forwarded host/proto/IP, and multipart bodies. Keep `MONGODB_URI`, `INTERNAL_SERVICE_KEY`, and `VERTEXA_API_KEY` in server-side environment variables only — never `NEXT_PUBLIC_*`. Set `CORS_ORIGINS` on Express to the exact HTTPS Vercel origin. Vercel's serverless function body limit is 4.5 MB, so uploads above that size require a direct-to-object-storage flow (Express currently allows 25 MB).
+
 ## Administrator
 
 Portfolio dashboard, projects, document register, users, employees, reports, tasks, activity logs, notifications, and organization settings. Creating a project, user, employee, or document writes to the administrator database, so the other portals see it on their next load.

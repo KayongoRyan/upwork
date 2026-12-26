@@ -10,6 +10,7 @@ import {
   requirePersistenceInProduction,
   type PortalKey,
 } from "@/lib/server/mongo";
+import { resolveServerApiUrl } from "@/lib/server/api-url";
 import { readState } from "@/lib/server/portal-store";
 import type { SessionUser, UserAccount, UserRole } from "@/types";
 
@@ -466,7 +467,7 @@ export async function getSessionUser(portal: PortalKey): Promise<SessionUser | n
   // working even when this process cannot reach MongoDB (e.g. transient runtime
   // miss), while the backend remains the source of truth for sessions.
   try {
-    const base = (process.env.CPMIS_API_URL?.trim() || "http://127.0.0.1:4000").replace(/\/+$/, "");
+    const base = resolveServerApiUrl();
     const res = await fetch(`${base}/api/v1/cpmis/auth/session/${encodeURIComponent(portal)}`, {
       method: "GET",
       headers: { cookie: `${SESSION_COOKIE[portal]}=${encodeURIComponent(token)}` },

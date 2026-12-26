@@ -1,15 +1,11 @@
 import { NextResponse } from "next/server";
-
-const DEFAULT_DEV_API_URL = "http://localhost:4000";
+import { resolveServerApiUrl } from "@/lib/server/api-url";
 
 export const CPMIS_API_VERSION = "v1";
 export const CPMIS_API_PREFIX = `/api/${CPMIS_API_VERSION}/cpmis`;
 
 function baseUrl(): string {
-  const configured = process.env.CPMIS_API_URL?.trim() || process.env.VERTEXA_API_URL?.trim();
-  if (configured) return configured.replace(/\/+$/, "");
-  if (process.env.NODE_ENV !== "production") return DEFAULT_DEV_API_URL;
-  throw new Error("CPMIS_API_URL or VERTEXA_API_URL must be configured in production.");
+  return resolveServerApiUrl();
 }
 
 function vertexaApiKey(): string {

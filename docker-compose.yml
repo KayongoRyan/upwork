@@ -155,6 +155,8 @@ services:
       PORT: 3000
       CPMIS_API_URL: http://api:4000
       VERTEXA_API_URL: http://api:4000
+      # Explicit opt-in for the private Docker network only; public/Vercel deployments require HTTPS.
+      CPMIS_ALLOW_INSECURE_API_URL: "true"
     ports:
       - "3000:3000"
     volumes:

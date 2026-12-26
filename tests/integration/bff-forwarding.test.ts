@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import http from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { assertProductionHttpsApiUrl, resolveServerApiUrl } from "../../lib/server/api-url";
 
 async function withUpstream(
   handler: (req: http.IncomingMessage, res: http.ServerResponse, body: Buffer) => void | Promise<void>,
@@ -116,5 +117,61 @@ describe("BFF forwarding", () => {
       expect(seen.headers["x-forwarded-host"]).toBe("app.example.com");
       expect(seen.bodyLen).toBeGreaterThan(0);
     });
+  });
+
+  it("proxyCpmisRaw streams multipart file bytes with auth cookies and CSRF", async () => {
+    let seen: any = null;
+    await withUpstream((req, res, body) => {
+      seen = { method: req.method, url: req.url, headers: req.headers, body };
+      res.statusCode = 303;
+      res.setHeader("location", "/admin/documents?ok=1");
+      res.setHeader("set-cookie", "cpmis_session_admin=rotated; Path=/; HttpOnly; Secure; SameSite=Lax");
+      res.end();
+    }, async (baseUrl) => {
+      const { proxyCpmisRaw } = await loadBff(baseUrl);
+      const fileBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+      const fd = new FormData();
+      fd.set("projectId", "p1");
+      fd.set("file", new Blob([fileBytes], { type: "application/pdf" }), "plan.pdf");
+      const req = new Request("https://app.example.com/api/documents", {
+        method: "POST",
+        headers: {
+          cookie: "cpmis_session_admin=abc",
+          "x-csrf-token": "csrf-upload",
+          "x-forwarded-host": "app.example.com",
+          "x-forwarded-proto": "https",
+          origin: "https://app.example.com",
+        },
+        body: fd,
+      });
+      const res = await proxyCpmisRaw(req, "/api/v1/cpmis/documents");
+      expect(res.status).toBe(303);
+      expect(res.headers.get("location")).toBe("/admin/documents?ok=1");
+      expect(res.headers.get("set-cookie")).toContain("Secure");
+      expect(seen.method).toBe("POST");
+      expect(seen.url).toBe("/api/v1/cpmis/documents");
+      expect(seen.headers.cookie).toBe("cpmis_session_admin=abc");
+      expect(seen.headers["x-csrf-token"]).toBe("csrf-upload");
+      expect(seen.headers["content-type"]).toContain("multipart/form-data; boundary=");
+      expect(seen.body.toString("latin1")).toContain("plan.pdf");
+      expect(seen.body.includes(Buffer.from([0x89, 0x50, 0x4e, 0x47]))).toBe(true);
+    });
+  });
+});
+
+describe("production API URL configuration", () => {
+  it("requires an explicit HTTPS API URL in production", () => {
+    expect(() => resolveServerApiUrl({ NODE_ENV: "production" })).toThrow(/must be configured/);
+    expect(() => resolveServerApiUrl({ NODE_ENV: "production", CPMIS_API_URL: "http://api.example.com" })).toThrow(/https:\/\//);
+    expect(resolveServerApiUrl({ NODE_ENV: "production", VERTEXA_API_URL: "https://api.example.com/" })).toBe("https://api.example.com");
+  });
+
+  it("allows private-network HTTP only with an explicit opt-in", () => {
+    expect(resolveServerApiUrl({ NODE_ENV: "production", CPMIS_API_URL: "http://api:4000", CPMIS_ALLOW_INSECURE_API_URL: "true" })).toBe("http://api:4000");
+    expect(() => assertProductionHttpsApiUrl("http://api.example.com", { NODE_ENV: "production" })).toThrow(/https:\/\//);
+  });
+
+  it("keeps the development default outside production", () => {
+    expect(resolveServerApiUrl({ NODE_ENV: "development" })).toBe("http://localhost:4000");
   });
 });

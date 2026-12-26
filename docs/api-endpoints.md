@@ -4,7 +4,7 @@ This document lists the HTTP endpoints exposed by the Express API (canonical aut
 
 ## Conventions
 
-- **Base URL (Express)**: `http://localhost:4000` in development (`VERTEXA_API_URL` / `CPMIS_API_URL`).
+- **Base URL (Express)**: `http://localhost:4000` in development (`VERTEXA_API_URL` / `CPMIS_API_URL`). In production, set these to the public **HTTPS** Express endpoint (required for a Vercel-hosted frontend); plain HTTP is rejected unless `CPMIS_ALLOW_INSECURE_API_URL=true` is explicitly set for a private network.
 - **Versioning**: Express APIs are versioned under `/api/v1`. Responses include `X-API-Version: v1`. JSON errors include `apiVersion: "v1"`.
 - **Request ID**: responses include `X-Request-Id`; JSON errors include `requestId`.
 - **JSON error envelope**: `{ ok: false, error: string, message?: string, details?: unknown, requestId?: string, apiVersion: "v1" }`.
@@ -13,7 +13,7 @@ This document lists the HTTP endpoints exposed by the Express API (canonical aut
   - **Admin API key**: `X-API-Key: <VERTEXA_API_KEY>` or `Authorization: Bearer <VERTEXA_API_KEY>`.
   - **Portal session**: per-portal HttpOnly cookie (`cpmis_session_admin|pm|se|qs`), validated server-side.
 - **CSRF**: mutating session-authenticated requests require CSRF token via `x-csrf-token` header or body field `csrfToken`. Native form posts use hidden `csrfToken`.
-- **BFF**: Next.js `app/api/**/route.ts` handlers proxy to Express, forwarding cookies, CSRF, content type, origin, forwarded IP/host/proto, and Set-Cookie. They are not a separate authority.
+- **BFF**: Next.js `app/api/**/route.ts` handlers proxy to Express, forwarding cookies, CSRF, content type, origin, forwarded IP/host/proto, and Set-Cookie. They are not a separate authority. MongoDB and internal-service credentials stay server-side; on Vercel, note the 4.5 MB serverless request body cap (Express currently permits 25 MB uploads, so larger files need direct-to-object-storage upload flow).
 
 ## Express Endpoints
 

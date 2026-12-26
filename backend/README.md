@@ -41,7 +41,7 @@ Configure via repo-root `.env` and/or `backend/.env`. See [../.env.example](../.
 | `MONGODB_DB` | `vertexa_cpmis` | Legacy/shared DB for inquiries/notifications |
 | `CORS_ORIGINS` | localhost dev origins | Comma-separated; production requires explicit non-localhost origins |
 | `VERTEXA_API_KEY` / `API_KEY` | dev default outside prod | Shared admin/BFF key; required in production |
-| `VERTEXA_API_URL` / `CPMIS_API_URL` | `http://localhost:4000` in dev | Used by Next.js BFF proxies; required in production |
+| `VERTEXA_API_URL` / `CPMIS_API_URL` | `http://localhost:4000` in dev | Used by Next.js BFF proxies; required in production as an `https://` endpoint (private-network HTTP needs `CPMIS_ALLOW_INSECURE_API_URL=true`) |
 | `DEMO_PASSWORD_*` | seeded demo passwords | Override in real deployments |
 | `SUPABASE_URL` | empty | Supabase project base URL for signup email OTP |
 | `SUPABASE_ANON_KEY` / `SUPABASE_PUBLISHABLE_KEY` | empty | Supabase anon/publishable key for Auth OTP endpoints |

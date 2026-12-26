@@ -11,6 +11,7 @@
  * inquiry record to the administrator's ops screen.
  */
 
+import { assertProductionHttpsApiUrl } from "@/lib/server/api-url";
 import type { AppNotification, InquiryStatus, NotificationType, SessionUser, VertexaInquiry } from "@/types";
 
 const DEFAULT_DEV_API_URL = "http://localhost:4000";
@@ -58,7 +59,10 @@ export type VertexaForwardResult =
  */
 export function vertexaApiBaseUrl(): string | null {
   const configured = process.env.VERTEXA_API_URL?.trim();
-  if (configured) return configured.replace(/\/+$/, "");
+  if (configured) {
+    assertProductionHttpsApiUrl(configured);
+    return configured.replace(/\/+$/, "");
+  }
   if (process.env.NODE_ENV !== "production") return DEFAULT_DEV_API_URL;
   return null;
 }
